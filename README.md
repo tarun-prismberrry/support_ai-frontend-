@@ -1,10 +1,10 @@
-# Lucidiya Cloud — Customer Chatbot & Support Agent Portal (Next.js)
+# Mitraan da Agent — Customer Chatbot & Support Agent Portal (Next.js)
 
 Multi-tenant B2B Customer Support AI frontend built with **Next.js (App Router)** on top of `agentic-backend` (`CONTRACTS.md` v4.1).
 
 ## Views Included
 1. **Customer Portal (`End_Customer` — Charlie / Eve):**
-   - **Lucidiya Cloud AI Assistant:** Live `POST /api/v1/chat` + `GET /api/v1/chat/{job_id}/stream` (SSE with `Last-Event-ID` reconnect), showing AI thinking steps (`status`, `tool_call`), `hitl_required`, and clickable **Escalated Ticket** cards.
+   - **Mitraan da Agent AI Assistant:** Live `POST /api/v1/chat` + `GET /api/v1/chat/{job_id}/stream` (SSE with `Last-Event-ID` reconnect), showing AI thinking steps (`status`, `tool_call`), `hitl_required`, and clickable **Escalated Ticket** cards.
    - **My Tickets:** Track escalated tickets, read `ticket_messages` (including human `support_agent` replies), post follow-ups, and close resolved tickets.
    - **My Invoices & Help Center:** View own invoices and search `public` Knowledge Base articles.
 2. **Support Agent & Org Admin Portal (`Support_Agent` Bob / `Org_Admin` Alice, Dave):**

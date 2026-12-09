@@ -2,7 +2,7 @@ const BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "")
 
 export const ORG_BRANDS = {
   "11111111-1111-1111-1111-111111111111": {
-    name: "Lucidiya Cloud",
+    name: "Mitraan da Agent",
     tagline: "Enterprise Cloud Suite & API Gateway Support",
     accent: "#2563eb",
     badge: "ORG A",
@@ -18,7 +18,7 @@ export const ORG_BRANDS = {
 export function getBrandForOrg(orgId) {
   return (
     ORG_BRANDS[orgId] || {
-      name: "Lucidiya Cloud",
+      name: "Mitraan da Agent",
       tagline: "Multi-Tenant B2B Support Platform",
       accent: "#2563eb",
       badge: "TENANT",
@@ -29,21 +29,21 @@ export function getBrandForOrg(orgId) {
 export const TEST_PERSONAS = [
   {
     label: "Charlie",
-    sub: "Customer · Lucidiya",
+    sub: "Customer · Mitraan da Agent",
     email: "charlie@customer.com",
     password: "Password123!",
     kind: "customer",
   },
   {
     label: "Bob",
-    sub: "Support Agent · Lucidiya",
+    sub: "Support Agent · Mitraan da Agent",
     email: "bob@orga.com",
     password: "Password123!",
     kind: "staff",
   },
   {
     label: "Alice",
-    sub: "Org Admin · Lucidiya",
+    sub: "Org Admin · Mitraan da Agent",
     email: "alice@orga.com",
     password: "Password123!",
     kind: "admin",

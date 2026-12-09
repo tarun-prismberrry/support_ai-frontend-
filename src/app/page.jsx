@@ -127,7 +127,7 @@ export default function HomePage() {
       <main className="main-area">
         {!user ? (
           <section className="login-card">
-            <h2>Sign in to Lucidiya Cloud Support</h2>
+            <h2>Sign in to Mitraan da Agent</h2>
             <p className="muted">
               Pick a seeded persona above (1-click switch between Customer Chatbot &amp; Support
               Agent Desk) or sign in with credentials below:
