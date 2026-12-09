@@ -1,0 +1,209 @@
+const BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/$/, "");
+
+export const ORG_BRANDS = {
+  "11111111-1111-1111-1111-111111111111": {
+    name: "Lucidiya Cloud",
+    tagline: "Enterprise Cloud Suite & API Gateway Support",
+    accent: "#2563eb",
+    badge: "ORG A",
+  },
+  "22222222-2222-2222-2222-222222222222": {
+    name: "Apex Data Corp",
+    tagline: "Analytics Platform Customer Support",
+    accent: "#7c3aed",
+    badge: "ORG B",
+  },
+};
+
+export function getBrandForOrg(orgId) {
+  return (
+    ORG_BRANDS[orgId] || {
+      name: "Lucidiya Cloud",
+      tagline: "Multi-Tenant B2B Support Platform",
+      accent: "#2563eb",
+      badge: "TENANT",
+    }
+  );
+}
+
+export const TEST_PERSONAS = [
+  {
+    label: "Charlie",
+    sub: "Customer · Lucidiya",
+    email: "charlie@customer.com",
+    password: "Password123!",
+    kind: "customer",
+  },
+  {
+    label: "Bob",
+    sub: "Support Agent · Lucidiya",
+    email: "bob@orga.com",
+    password: "Password123!",
+    kind: "staff",
+  },
+  {
+    label: "Alice",
+    sub: "Org Admin · Lucidiya",
+    email: "alice@orga.com",
+    password: "Password123!",
+    kind: "admin",
+  },
+  {
+    label: "Eve",
+    sub: "Customer · Apex Corp",
+    email: "eve@customer-b.com",
+    password: "Password123!",
+    kind: "customer",
+  },
+  {
+    label: "Dave",
+    sub: "Org Admin · Apex Corp",
+    email: "dave@orgb.com",
+    password: "Password123!",
+    kind: "admin",
+  },
+];
+
+export class ApiError extends Error {
+  constructor(status, code, message, details = null) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export async function apiRequest(
+  path,
+  { method = "GET", token = "", body = null, onTrace = null } = {}
+) {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const startedAt = performance.now();
+  const resp = await fetch(`${BASE_URL}${path}`, {
+    method,
+    headers,
+    body: body !== null ? JSON.stringify(body) : undefined,
+  });
+
+  const elapsedMs = Math.round(performance.now() - startedAt);
+  const text = await resp.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+
+  if (onTrace) {
+    onTrace({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ts: new Date().toLocaleTimeString(),
+      method,
+      path,
+      status: resp.status,
+      elapsedMs,
+      code: resp.ok ? "OK" : json?.error?.code || `HTTP_${resp.status}`,
+      requestBody: body,
+      responsePreview: json,
+    });
+  }
+
+  if (!resp.ok) {
+    const err = json?.error;
+    throw new ApiError(
+      resp.status,
+      err?.code || `HTTP_${resp.status}`,
+      err?.message || json?.detail || text || `Request failed (${resp.status})`,
+      err?.details || null
+    );
+  }
+  return json;
+}
+
+export async function streamChatJob({
+  streamUrl,
+  token,
+  lastSeq = 0,
+  signal,
+  onEvent,
+  onTrace = null,
+}) {
+  const headers = { Accept: "text/event-stream" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (lastSeq > 0) headers["Last-Event-ID"] = String(lastSeq);
+
+  const startedAt = performance.now();
+  const resp = await fetch(`${BASE_URL}${streamUrl}`, {
+    method: "GET",
+    headers,
+    signal,
+  });
+
+  if (onTrace) {
+    onTrace({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ts: new Date().toLocaleTimeString(),
+      method: "SSE",
+      path: lastSeq > 0 ? `${streamUrl} (Last-Event-ID: ${lastSeq})` : streamUrl,
+      status: resp.status,
+      elapsedMs: Math.round(performance.now() - startedAt),
+      code: resp.ok ? "STREAM_OPEN" : `HTTP_${resp.status}`,
+      requestBody: null,
+      responsePreview: null,
+    });
+  }
+
+  if (!resp.ok) {
+    const text = await resp.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    throw new ApiError(
+      resp.status,
+      json?.error?.code || `HTTP_${resp.status}`,
+      json?.error?.message || text || `SSE failed (${resp.status})`
+    );
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() || "";
+
+    for (const frame of frames) {
+      if (!frame.trim() || frame.startsWith(":")) continue;
+
+      let id = null;
+      let event = "message";
+      const dataLines = [];
+
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("id:")) id = Number(line.slice(3).trim());
+        else if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+
+      const rawData = dataLines.join("\n");
+      let data = rawData;
+      try {
+        data = rawData ? JSON.parse(rawData) : null;
+      } catch {
+        // Keep raw text if not JSON
+      }
+
+      onEvent({ id, event, data });
+    }
+  }
+}

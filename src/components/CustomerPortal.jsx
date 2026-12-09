@@ -1,0 +1,406 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { apiRequest } from "../lib/api";
+import ChatWidget from "./ChatWidget";
+
+export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent }) {
+  const [tab, setTab] = useState("chat");
+  const [tickets, setTickets] = useState([]);
+  const [selectedTicket, setSelectedTicket] = useState(null);
+  const [ticketMessages, setTicketMessages] = useState([]);
+  const [replyText, setReplyText] = useState("");
+  const [invoices, setInvoices] = useState([]);
+  const [kbQuery, setKbQuery] = useState("refund");
+  const [kbResults, setKbResults] = useState([]);
+  const [newTitle, setNewTitle] = useState("");
+  const [newDesc, setNewDesc] = useState("");
+  const [newCategory, setNewCategory] = useState("billing");
+  const [error, setError] = useState("");
+
+  async function loadTickets(targetId = null) {
+    setError("");
+    try {
+      const rows = await apiRequest("/api/v1/tickets?limit=30", { token, onTrace });
+      setTickets(rows);
+      const idToSelect = targetId || selectedTicket?.id;
+      if (idToSelect) {
+        const found = rows.find((t) => t.id === idToSelect);
+        if (found) await openTicket(found);
+      } else if (rows.length > 0) {
+        await openTicket(rows[0]);
+      }
+    } catch (err) {
+      setError(`${err.code}: ${err.message}`);
+    }
+  }
+
+  async function openTicket(ticket) {
+    setSelectedTicket(ticket);
+    setError("");
+    try {
+      const msgs = await apiRequest(`/api/v1/tickets/${ticket.id}/messages`, {
+        token,
+        onTrace,
+      });
+      setTicketMessages(msgs);
+    } catch (err) {
+      setError(`${err.code}: ${err.message}`);
+    }
+  }
+
+  async function loadInvoices() {
+    setError("");
+    try {
+      const rows = await apiRequest("/api/v1/invoices?limit=25", { token, onTrace });
+      setInvoices(rows);
+    } catch (err) {
+      setError(`${err.code}: ${err.message}`);
+    }
+  }
+
+  async function searchKb(e) {
+    if (e) e.preventDefault();
+    setError("");
+    try {
+      const res = await apiRequest("/api/v1/kb/search", {
+        method: "POST",
+        token,
+        onTrace,
+        body: { query: kbQuery.trim() || null, limit: 10 },
+      });
+      setKbResults(res.results || []);
+    } catch (err) {
+      setError(`${err.code} (${err.status}): ${err.message}`);
+    }
+  }
+
+  useEffect(() => {
+    if (tab === "tickets") loadTickets();
+    if (tab === "invoices") loadInvoices();
+    if (tab === "help") searchKb();
+  }, [tab]);
+
+  async function handleCreateTicket(e) {
+    e.preventDefault();
+    setError("");
+    try {
+      const created = await apiRequest("/api/v1/tickets", {
+        method: "POST",
+        token,
+        onTrace,
+        body: {
+          title: newTitle,
+          description: newDesc,
+          category: newCategory,
+          priority: "medium",
+          channel: "web",
+        },
+      });
+      setNewTitle("");
+      setNewDesc("");
+      await loadTickets(created.id);
+    } catch (err) {
+      setError(`${err.code}: ${err.message}`);
+    }
+  }
+
+  async function handleReply(e) {
+    e.preventDefault();
+    if (!selectedTicket || !replyText.trim()) return;
+    setError("");
+    try {
+      await apiRequest(`/api/v1/tickets/${selectedTicket.id}/messages`, {
+        method: "POST",
+        token,
+        onTrace,
+        body: { body: replyText.trim(), sender_type: "customer" },
+      });
+      setReplyText("");
+      await openTicket(selectedTicket);
+    } catch (err) {
+      setError(`${err.code}: ${err.message}`);
+    }
+  }
+
+  async function handleCloseTicket() {
+    if (!selectedTicket) return;
+    setError("");
+    try {
+      const updated = await apiRequest(`/api/v1/tickets/${selectedTicket.id}/status`, {
+        method: "PATCH",
+        token,
+        onTrace,
+        body: { status: "closed" },
+      });
+      setSelectedTicket(updated);
+      await loadTickets(updated.id);
+    } catch (err) {
+      setError(`${err.code} (${err.status}): ${err.message}`);
+    }
+  }
+
+  async function probeStaffNotes() {
+    if (!selectedTicket) return;
+    setError("");
+    try {
+      await apiRequest(`/api/v1/tickets/${selectedTicket.id}/notes`, { token, onTrace });
+    } catch (err) {
+      setError(`RBAC Blocked as Expected → ${err.code} (${err.status}): ${err.message}`);
+    }
+  }
+
+  return (
+    <div className="portal-wrap">
+      <div className="subnav">
+        <div className="btn-row">
+          {[
+            ["chat", "AI Support Chat"],
+            ["tickets", "My Escalated Tickets"],
+            ["invoices", "My Invoices"],
+            ["help", "Help Center (Public KB)"],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`tab-btn ${tab === key ? "active" : ""}`}
+              onClick={() => setTab(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span className="pill">Customer View · {user.email}</span>
+      </div>
+
+      {error && <div className="alert-error">{error}</div>}
+
+      {tab === "chat" && (
+        <div className="customer-chat-grid">
+          <div className="panel">
+            <ChatWidget
+              token={token}
+              brandName={brand.name}
+              mode="customer"
+              onTrace={onTrace}
+              onSseEvent={onSseEvent}
+              onOpenTicket={(tid) => {
+                setTab("tickets");
+                loadTickets(tid);
+              }}
+            />
+          </div>
+          <aside className="panel info-aside">
+            <h3>How {brand.name} AI Works</h3>
+            <p className="muted">
+              1. Your chat turns go to <code>POST /api/v1/chat</code> → Redis Stream{" "}
+              <code>stream:chat_jobs</code>.
+            </p>
+            <p className="muted">
+              2. Routine answers stay in <code>orchestrator.session_messages</code>—no ticket
+              clutter.
+            </p>
+            <p className="muted">
+              3. Only when the AI cannot resolve your issue does it raise a ticket in{" "}
+              <strong>My Escalated Tickets</strong> for a human support agent.
+            </p>
+          </aside>
+        </div>
+      )}
+
+      {tab === "tickets" && (
+        <div className="desk-two-col">
+          <div className="panel">
+            <div className="panel-head">
+              <h3>My Tickets ({tickets.length})</h3>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => loadTickets()}
+              >
+                Refresh
+              </button>
+            </div>
+            <div className="list-stack">
+              {tickets.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`ticket-card ${selectedTicket?.id === t.id ? "selected" : ""}`}
+                  onClick={() => openTicket(t)}
+                >
+                  <div className="ticket-title">{t.title}</div>
+                  <div className="ticket-meta">
+                    <span className="pill">{t.status}</span>
+                    <span className="pill">{t.priority}</span>
+                    <span>{t.category}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={handleCreateTicket} className="stack-form">
+              <h4>Submit New Support Ticket</h4>
+              <input
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder="Subject (e.g. Need invoice copy)"
+                required
+              />
+              <textarea
+                rows={2}
+                value={newDesc}
+                onChange={(e) => setNewDesc(e.target.value)}
+                placeholder="Describe your issue..."
+                required
+              />
+              <div className="btn-row">
+                <select value={newCategory} onChange={(e) => setNewCategory(e.target.value)}>
+                  <option value="billing">billing</option>
+                  <option value="technical">technical</option>
+                  <option value="account">account</option>
+                  <option value="product">product</option>
+                </select>
+                <button type="submit" className="btn btn-primary">
+                  Raise Ticket
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="panel">
+            {selectedTicket ? (
+              <>
+                <div className="panel-head">
+                  <div>
+                    <h3>{selectedTicket.title}</h3>
+                    <span className="muted">
+                      Status: <strong>{selectedTicket.status}</strong> · ID:{" "}
+                      <code>{selectedTicket.id}</code>
+                    </span>
+                  </div>
+                  <div className="btn-row">
+                    {selectedTicket.status === "resolved" && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={handleCloseTicket}
+                      >
+                        Confirm & Close
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={probeStaffNotes}
+                    >
+                      Test Staff Notes (403)
+                    </button>
+                  </div>
+                </div>
+
+                <p className="ticket-desc">{selectedTicket.description}</p>
+
+                <h4>Conversation with Support (ticket_messages)</h4>
+                <div className="thread-box">
+                  {ticketMessages.length === 0 && (
+                    <p className="muted">No messages on this ticket yet.</p>
+                  )}
+                  {ticketMessages.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`bubble ${
+                        m.sender_type === "customer" ? "bubble-user" : "bubble-assistant"
+                      }`}
+                    >
+                      <div className="bubble-meta">{m.sender_type}</div>
+                      <div>{m.body}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <form onSubmit={handleReply} className="chat-composer">
+                  <input
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    placeholder="Reply to your support agent..."
+                  />
+                  <button type="submit" className="btn btn-primary">
+                    Send
+                  </button>
+                </form>
+              </>
+            ) : (
+              <p className="muted">Select a ticket to view messages.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "invoices" && (
+        <div className="panel">
+          <div className="panel-head">
+            <h3>My Invoices ({invoices.length})</h3>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={loadInvoices}>
+              Refresh
+            </button>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th>Status</th>
+                  <th>Amount</th>
+                  <th>Refunded</th>
+                  <th>Invoice ID</th>
+                </tr>
+              </thead>
+              <tbody>
+                {invoices.map((inv) => (
+                  <tr key={inv.id}>
+                    <td>{inv.product_name}</td>
+                    <td>
+                      <span className="pill">{inv.status}</span>
+                    </td>
+                    <td>${inv.amount}</td>
+                    <td>${inv.refunded_amount}</td>
+                    <td>
+                      <code>{inv.id}</code>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === "help" && (
+        <div className="panel">
+          <h3>{brand.name} Public Help Center</h3>
+          <form onSubmit={searchKb} className="chat-composer">
+            <input
+              value={kbQuery}
+              onChange={(e) => setKbQuery(e.target.value)}
+              placeholder="Search public help articles..."
+            />
+            <button type="submit" className="btn btn-primary">
+              Search
+            </button>
+          </form>
+          <div className="list-stack">
+            {kbResults.map((a) => (
+              <div key={a.id} className="kb-card">
+                <div className="ticket-title">
+                  {a.title} <span className="pill">{a.access_level}</span>
+                </div>
+                <p className="muted">{a.content}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

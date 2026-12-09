@@ -1,0 +1,592 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { apiRequest } from "../lib/api";
+import ChatWidget from "./ChatWidget";
+
+function newIdemKey() {
+  return `ui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export default function AgentPortal({ token, user, brand, onTrace, onSseEvent }) {
+  const isAdmin =
+    user.permissions.includes("*") || user.permissions.includes("role.manage");
+  const [tab, setTab] = useState("inbox");
+
+  // Inbox state
+  const [tickets, setTickets] = useState([]);
+  const [statusFilter, setStatusFilter] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selected, setSelected] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [notes, setNotes] = useState([]);
+  const [replyText, setReplyText] = useState("");
+  const [noteText, setNoteText] = useState("");
+
+  // Billing state
+  const [invoices, setInvoices] = useState([]);
+  const [invoiceId, setInvoiceId] = useState("");
+  const [refundAmount, setRefundAmount] = useState("150.00");
+  const [refundReason, setRefundReason] = useState("Service outage credit");
+  const [idemKey, setIdemKey] = useState(newIdemKey);
+  const [approvalToken, setApprovalToken] = useState("");
+  const [billingResult, setBillingResult] = useState(null);
+
+  // KB state
+  const [kbQuery, setKbQuery] = useState("refund");
+  const [kbTier, setKbTier] = useState("");
+  const [kbResults, setKbResults] = useState([]);
+
+  // Admin state
+  const [roles, setRoles] = useState([]);
+  const [permissions, setPermissions] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [error, setError] = useState("");
+
+  async function loadTickets(selectId = null) {
+    setError("");
+    try {
+      const params = new URLSearchParams({ limit: "30" });
+      if (statusFilter) params.set("status", statusFilter);
+      if (searchQuery.trim()) params.set("query", searchQuery.trim());
+      const rows = await apiRequest(`/api/v1/tickets?${params}`, { token, onTrace });
+      setTickets(rows);
+      const target = selectId || selected?.id;
+      const found = target ? rows.find((r) => r.id === target) : rows[0];
+      if (found) await openTicket(found);
+    } catch (err) {
+      setError(`${err.code}: ${err.message}`);
+    }
+  }
+
+  async function openTicket(ticket) {
+    setSelected(ticket);
+    setError("");
+    try {
+      const [msgs, nts] = await Promise.all([
+        apiRequest(`/api/v1/tickets/${ticket.id}/messages`, { token, onTrace }),
+        apiRequest(`/api/v1/tickets/${ticket.id}/notes`, { token, onTrace }),
+      ]);
+      setMessages(msgs);
+      setNotes(nts);
+    } catch (err) {
+      setError(`${err.code}: ${err.message}`);
+    }
+  }
+
+  async function loadInvoices() {
+    setError("");
+    try {
+      const rows = await apiRequest("/api/v1/invoices?limit=25", { token, onTrace });
+      setInvoices(rows);
+      if (rows.length > 0 && !invoiceId) setInvoiceId(rows[0].id);
+    } catch (err) {
+      setError(`${err.code}: ${err.message}`);
+    }
+  }
+
+  async function loadKb(e) {
+    if (e) e.preventDefault();
+    setError("");
+    try {
+      const res = await apiRequest("/api/v1/kb/search", {
+        method: "POST",
+        token,
+        onTrace,
+        body: {
+          query: kbQuery.trim() || null,
+          access_level: kbTier || null,
+          limit: 10,
+        },
+      });
+      setKbResults(res.results || []);
+    } catch (err) {
+      setKbResults([]);
+      setError(`${err.code} (${err.status}): ${err.message}`);
+    }
+  }
+
+  async function loadAdminData() {
+    setError("");
+    try {
+      const [r, p, u, a] = await Promise.all([
+        apiRequest("/api/v1/roles", { token, onTrace }),
+        apiRequest("/api/v1/permissions", { token, onTrace }),
+        apiRequest("/api/v1/users?limit=25", { token, onTrace }),
+        apiRequest("/api/v1/audit-logs?limit=20", { token, onTrace }),
+      ]);
+      setRoles(r);
+      setPermissions(p);
+      setUsers(u);
+      setAuditLogs(a);
+    } catch (err) {
+      setError(`${err.code} (${err.status}): ${err.message}`);
+    }
+  }
+
+  useEffect(() => {
+    if (tab === "inbox") loadTickets();
+    if (tab === "billing") loadInvoices();
+    if (tab === "kb") loadKb();
+    if (tab === "admin") loadAdminData();
+  }, [tab, statusFilter]);
+
+  async function handleStatusChange(nextStatus) {
+    if (!selected) return;
+    setError("");
+    try {
+      const updated = await apiRequest(`/api/v1/tickets/${selected.id}/status`, {
+        method: "PATCH",
+        token,
+        onTrace,
+        body: { status: nextStatus },
+      });
+      setSelected(updated);
+      await loadTickets(updated.id);
+    } catch (err) {
+      setError(`${err.code} (${err.status}): ${err.message}`);
+    }
+  }
+
+  async function handleSendReply(e) {
+    e.preventDefault();
+    if (!selected || !replyText.trim()) return;
+    setError("");
+    try {
+      await apiRequest(`/api/v1/tickets/${selected.id}/messages`, {
+        method: "POST",
+        token,
+        onTrace,
+        body: { body: replyText.trim(), sender_type: "support_agent" },
+      });
+      setReplyText("");
+      await openTicket(selected);
+    } catch (err) {
+      setError(`${err.code}: ${err.message}`);
+    }
+  }
+
+  async function handleAddNote(e) {
+    e.preventDefault();
+    if (!selected || !noteText.trim()) return;
+    setError("");
+    try {
+      await apiRequest(`/api/v1/tickets/${selected.id}/notes`, {
+        method: "POST",
+        token,
+        onTrace,
+        body: { note: noteText.trim() },
+      });
+      setNoteText("");
+      await openTicket(selected);
+    } catch (err) {
+      setError(`${err.code}: ${err.message}`);
+    }
+  }
+
+  async function handleApproveRefund() {
+    if (!invoiceId) return;
+    setError("");
+    setBillingResult(null);
+    try {
+      const res = await apiRequest(`/api/v1/invoices/${invoiceId}/approve-refund`, {
+        method: "POST",
+        token,
+        onTrace,
+        body: { amount: refundAmount },
+      });
+      setApprovalToken(res.approval_token);
+      setBillingResult(res);
+    } catch (err) {
+      setError(`${err.code} (${err.status}): ${err.message}`);
+    }
+  }
+
+  async function handleIssueRefund(e) {
+    e.preventDefault();
+    if (!invoiceId) return;
+    setError("");
+    setBillingResult(null);
+    try {
+      const res = await apiRequest(`/api/v1/invoices/${invoiceId}/refund`, {
+        method: "POST",
+        token,
+        onTrace,
+        body: {
+          amount: refundAmount,
+          reason: refundReason,
+          idempotency_key: idemKey,
+          approval_token: approvalToken.trim() || null,
+        },
+      });
+      setBillingResult(res);
+      await loadInvoices();
+    } catch (err) {
+      setError(`${err.code} (${err.status}): ${err.message}`);
+    }
+  }
+
+  return (
+    <div className="portal-wrap">
+      <div className="subnav">
+        <div className="btn-row">
+          {[
+            ["inbox", "Support Desk Inbox"],
+            ["billing", "Invoices & HITL Refunds"],
+            ["kb", "Knowledge Base"],
+            ...(isAdmin ? [["admin", "Admin: Roles, Users & Audit"]] : []),
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`tab-btn ${tab === key ? "active" : ""}`}
+              onClick={() => setTab(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span className="pill pill-blue">
+          Staff Workspace · {user.role} ({brand.name})
+        </span>
+      </div>
+
+      {error && <div className="alert-error">{error}</div>}
+
+      {tab === "inbox" && (
+        <div className="desk-three-col">
+          {/* Left: Ticket Queue */}
+          <div className="panel">
+            <div className="panel-head">
+              <h3>Ticket Queue ({tickets.length})</h3>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => loadTickets()}
+              >
+                Refresh
+              </button>
+            </div>
+            <div className="btn-row">
+              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+                <option value="">All statuses</option>
+                <option value="open">open (escalated)</option>
+                <option value="in_progress">in_progress</option>
+                <option value="resolved">resolved</option>
+                <option value="closed">closed</option>
+              </select>
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && loadTickets()}
+                placeholder="Search title..."
+              />
+            </div>
+
+            <div className="list-stack">
+              {tickets.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`ticket-card ${selected?.id === t.id ? "selected" : ""}`}
+                  onClick={() => openTicket(t)}
+                >
+                  <div className="ticket-title">{t.title}</div>
+                  <div className="ticket-meta">
+                    <span className="pill">{t.status}</span>
+                    <span className="pill">{t.priority}</span>
+                    <span>{t.category}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Center: Ticket Thread + Private Notes */}
+          <div className="panel">
+            {selected ? (
+              <>
+                <div className="panel-head">
+                  <div>
+                    <h3>{selected.title}</h3>
+                    <span className="muted">
+                      Customer: <code>{selected.customer_id.slice(0, 8)}...</code> ·{" "}
+                      <code>{selected.status}</code>
+                    </span>
+                  </div>
+                  <div className="btn-row">
+                    {["open", "in_progress", "resolved", "closed"].map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        className={`btn btn-sm ${
+                          selected.status === st ? "btn-primary" : "btn-ghost"
+                        }`}
+                        onClick={() => handleStatusChange(st)}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <p className="ticket-desc">{selected.description}</p>
+
+                <h4>Customer-Visible Thread (ticket_messages)</h4>
+                <div className="thread-box">
+                  {messages.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`bubble ${
+                        m.sender_type === "support_agent" ? "bubble-user" : "bubble-assistant"
+                      }`}
+                    >
+                      <div className="bubble-meta">{m.sender_type}</div>
+                      <div>{m.body}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <form onSubmit={handleSendReply} className="chat-composer">
+                  <input
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    placeholder="Official reply to customer (saved in ticket_messages)..."
+                  />
+                  <button type="submit" className="btn btn-primary">
+                    Send Reply
+                  </button>
+                </form>
+
+                <div className="notes-box">
+                  <h4>Internal Staff Notes (ticket_notes · Hidden from Customer)</h4>
+                  <div className="notes-list">
+                    {notes.map((n) => (
+                      <div key={n.id} className="note-item">
+                        {n.note}
+                      </div>
+                    ))}
+                  </div>
+                  <form onSubmit={handleAddNote} className="chat-composer">
+                    <input
+                      value={noteText}
+                      onChange={(e) => setNoteText(e.target.value)}
+                      placeholder="Add private staff whisper..."
+                    />
+                    <button type="submit" className="btn btn-ghost">
+                      Save Note
+                    </button>
+                  </form>
+                </div>
+              </>
+            ) : (
+              <p className="muted">Select a ticket from the queue.</p>
+            )}
+          </div>
+
+          {/* Right: Private Agent AI Copilot */}
+          <div className="panel">
+            <ChatWidget
+              token={token}
+              brandName={brand.name}
+              mode="copilot"
+              boundTicketId={selected?.id || ""}
+              onTrace={onTrace}
+              onSseEvent={onSseEvent}
+              onUseDraft={(draft) => setReplyText(draft)}
+            />
+          </div>
+        </div>
+      )}
+
+      {tab === "billing" && (
+        <div className="desk-two-col">
+          <div className="panel">
+            <div className="panel-head">
+              <h3>Org Invoices ({invoices.length})</h3>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={loadInvoices}>
+                Refresh
+              </button>
+            </div>
+            <div className="list-stack">
+              {invoices.map((inv) => {
+                const rem = (Number(inv.amount) - Number(inv.refunded_amount)).toFixed(2);
+                return (
+                  <button
+                    key={inv.id}
+                    type="button"
+                    className={`ticket-card ${invoiceId === inv.id ? "selected" : ""}`}
+                    onClick={() => setInvoiceId(inv.id)}
+                  >
+                    <div className="ticket-title">{inv.product_name}</div>
+                    <div className="ticket-meta">
+                      <span className="pill">{inv.status}</span>
+                      <span>Total: ${inv.amount}</span>
+                      <span>Remaining: ${rem}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="panel">
+            <h3>Direct HITL Refund Console (&gt; $100 Requires Admin Token)</h3>
+            <form onSubmit={handleIssueRefund} className="stack-form">
+              <label>
+                Invoice UUID
+                <input
+                  value={invoiceId}
+                  onChange={(e) => setInvoiceId(e.target.value)}
+                  required
+                />
+              </label>
+              <div className="btn-row">
+                <label style={{ flex: 1 }}>
+                  Amount ($)
+                  <input
+                    value={refundAmount}
+                    onChange={(e) => setRefundAmount(e.target.value)}
+                    required
+                  />
+                </label>
+                <label style={{ flex: 1 }}>
+                  Idempotency Key
+                  <div className="btn-row">
+                    <input
+                      value={idemKey}
+                      onChange={(e) => setIdemKey(e.target.value)}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setIdemKey(newIdemKey())}
+                    >
+                      New
+                    </button>
+                  </div>
+                </label>
+              </div>
+              <label>
+                Reason
+                <input
+                  value={refundReason}
+                  onChange={(e) => setRefundReason(e.target.value)}
+                  required
+                />
+              </label>
+              <label>
+                HMAC Approval Token (for refunds &gt; $100)
+                <input
+                  value={approvalToken}
+                  onChange={(e) => setApprovalToken(e.target.value)}
+                  placeholder="Mint below, or leave empty to test REQUIRES_APPROVAL"
+                />
+              </label>
+              <div className="btn-row">
+                <button type="button" className="btn btn-ghost" onClick={handleApproveRefund}>
+                  1. Mint Admin Approval Token
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  2. Execute Refund
+                </button>
+              </div>
+            </form>
+            {billingResult && (
+              <pre className="code-block">{JSON.stringify(billingResult, null, 2)}</pre>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === "kb" && (
+        <div className="panel">
+          <div className="panel-head">
+            <h3>Knowledge Base (RBAC Tiered Search)</h3>
+            <span className="pill">Tiers: {user.authorized_kb_tiers.join(", ")}</span>
+          </div>
+          <form onSubmit={loadKb} className="chat-composer">
+            <input
+              value={kbQuery}
+              onChange={(e) => setKbQuery(e.target.value)}
+              placeholder="Search articles..."
+            />
+            <select value={kbTier} onChange={(e) => setKbTier(e.target.value)}>
+              <option value="">All authorized tiers</option>
+              <option value="public">public</option>
+              <option value="internal_staff">internal_staff</option>
+              <option value="admin_only">admin_only</option>
+            </select>
+            <button type="submit" className="btn btn-primary">
+              Search
+            </button>
+          </form>
+          <div className="list-stack">
+            {kbResults.map((a) => (
+              <div key={a.id} className="kb-card">
+                <div className="ticket-title">
+                  {a.title} <span className="pill">{a.access_level}</span>
+                </div>
+                <p className="muted">{a.content}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === "admin" && isAdmin && (
+        <div className="desk-two-col">
+          <div className="panel">
+            <h3>Dynamic Roles ({roles.length}) & Permissions ({permissions.length})</h3>
+            <div className="list-stack">
+              {roles.map((r) => (
+                <div key={r.id} className="kb-card">
+                  <div className="ticket-title">
+                    {r.name} {r.is_system && <span className="pill">system</span>}
+                  </div>
+                  <div className="muted">
+                    <code>{r.permissions.join(", ")}</code>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <h3>Org Users ({users.length})</h3>
+            <div className="list-stack">
+              {users.map((u) => (
+                <div key={u.id} className="kb-card">
+                  <div className="ticket-title">
+                    {u.full_name} ({u.email}){" "}
+                    <span className="pill">{u.is_active ? "active" : "disabled"}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-head">
+              <h3>Immutable Audit Logs ({auditLogs.length})</h3>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={loadAdminData}>
+                Refresh
+              </button>
+            </div>
+            <div className="list-stack">
+              {auditLogs.map((log) => (
+                <div key={log.id} className="kb-card">
+                  <div className="ticket-title">
+                    <span className="pill pill-blue">{log.action}</span>{" "}
+                    <code>{log.resource_type}</code>
+                  </div>
+                  <pre className="code-block">{JSON.stringify(log.details, null, 2)}</pre>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
