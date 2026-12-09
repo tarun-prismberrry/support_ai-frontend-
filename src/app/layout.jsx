@@ -1,7 +1,7 @@
 import "./globals.css";
 
 export const metadata = {
-  title: "Mitraan da Agent — B2B Customer Support AI & Agent Desk",
+  title: "ਮਿੱਤਰਾਂ ਦਾ Agent — B2B Customer Support AI & Agent Desk",
   description: "Multi-tenant Customer Chatbot, Support Agent Desk, and HITL Billing Workbench",
 };
 
