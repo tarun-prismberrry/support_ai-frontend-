@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 export default function TelemetryDrawer({ traces, sseEvents, onClear }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const [tab, setTab] = useState("api");
 
   return (

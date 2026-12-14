@@ -1,0 +1,11 @@
+.git
+.gitignore
+.next
+node_modules
+venv
+.vite
+.env
+.env.*
+!.env.example
+README.md
+tests

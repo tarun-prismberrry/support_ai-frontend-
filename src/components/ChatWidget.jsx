@@ -9,8 +9,22 @@ import {
   formatUserSafeError,
   parseHitlRequiredEvent,
 } from "../lib/supportHelpers";
+import {
+  formatStatusLabel,
+  getStatusTone,
+  parseAssistantMessage,
+  parseInlineSegments,
+} from "../lib/messageFormatter";
+import {
+  buildChatScopeKey,
+  loadScopedConversation,
+  saveScopedConversation,
+  selectScopedThread,
+  startNewScopedThread,
+} from "../lib/chatStorage";
 
 const CUSTOMER_SUGGESTIONS = [
+  "Show all my tickets",
   "What is your refund policy for Enterprise Cloud Suite?",
   "I was double-charged on my latest invoice, please help.",
   "Why is my API Gateway Pro returning 502 errors?",
@@ -22,9 +36,126 @@ const COPILOT_SUGGESTIONS = [
   "Draft a polite customer-facing response.",
 ];
 
+function InlineFormatted({ text }) {
+  return parseInlineSegments(text).map((seg, i) => {
+    if (seg.type === "bold") return <strong key={i}>{seg.text}</strong>;
+    if (seg.type === "code") return <code key={i}>{seg.text}</code>;
+    return <span key={i}>{seg.text}</span>;
+  });
+}
+
+function AssistantMessageContent({ content, onOpenTicket }) {
+  const parsed = parseAssistantMessage(content);
+
+  return (
+    <div className="ai-structured">
+      {parsed.intro && (
+        <p className="ai-intro">
+          <InlineFormatted text={parsed.intro} />
+        </p>
+      )}
+
+      {parsed.tickets.length > 0 && (
+        <div className="ai-ticket-list">
+          {parsed.tickets.map((t) => {
+            const tone = getStatusTone(t.status);
+            const interactive = Boolean(onOpenTicket);
+            return interactive ? (
+              <button
+                key={t.id}
+                type="button"
+                className="ai-ticket-item ai-ticket-clickable"
+                title={`Open ticket ${t.id}`}
+                onClick={() => onOpenTicket(t.id)}
+              >
+                <div className="ai-ticket-top">
+                  <span className={`pill pill-${tone}`}>{formatStatusLabel(t.status)}</span>
+                  <code className="ai-ticket-id">#{t.shortId}</code>
+                  <span className="ai-ticket-open-hint">Open →</span>
+                </div>
+                <div className="ai-ticket-title">{t.title}</div>
+              </button>
+            ) : (
+              <div key={t.id} className="ai-ticket-item" title={t.id}>
+                <div className="ai-ticket-top">
+                  <span className={`pill pill-${tone}`}>{formatStatusLabel(t.status)}</span>
+                  <code className="ai-ticket-id">#{t.shortId}</code>
+                </div>
+                <div className="ai-ticket-title">{t.title}</div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {parsed.blocks.map((block, idx) => {
+        if (block.type === "code") {
+          return (
+            <pre key={idx} className="code-block">
+              {block.text}
+            </pre>
+          );
+        }
+        if (block.type === "ul") {
+          return (
+            <ul key={idx} className="ai-list">
+              {block.items.map((item, j) => (
+                <li key={j}>
+                  <InlineFormatted text={item} />
+                </li>
+              ))}
+            </ul>
+          );
+        }
+        if (block.type === "ol") {
+          return (
+            <ol key={idx} className="ai-list">
+              {block.items.map((item, j) => (
+                <li key={j}>
+                  <InlineFormatted text={item} />
+                </li>
+              ))}
+            </ol>
+          );
+        }
+        return (
+          <p key={idx} className="ai-para">
+            <InlineFormatted text={block.text} />
+          </p>
+        );
+      })}
+
+      {parsed.references.length > 0 && (
+        <div className="ai-refs">
+          <span className="ai-refs-label">Sources</span>
+          {parsed.references.map((ref) =>
+            ref.kind === "ticket" && onOpenTicket ? (
+              <button
+                key={`${ref.kind}:${ref.id}`}
+                type="button"
+                className="ref-chip ref-chip-clickable"
+                title={ref.id}
+                onClick={() => onOpenTicket(ref.id)}
+              >
+                {ref.kind} #{ref.shortId}
+              </button>
+            ) : (
+              <span key={`${ref.kind}:${ref.id}`} className="ref-chip" title={ref.id}>
+                {ref.kind} #{ref.shortId}
+              </span>
+            )
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ChatWidget({
   token,
   brandName,
+  orgId = "",
+  userId = "",
   mode = "customer",
   boundTicketId = "",
   canApproveHitl = false,
@@ -35,6 +166,7 @@ export default function ChatWidget({
   onHitlRequired = null,
   onHitlResolved = null,
 }) {
+  const scopeKey = buildChatScopeKey({ orgId, userId, mode, boundTicketId });
   const [threadId, setThreadId] = useState("");
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState([]);
@@ -47,52 +179,60 @@ export default function ChatWidget({
   const [pendingHitl, setPendingHitl] = useState(null);
   const [rejectReason, setRejectReason] = useState("Rejected by Org Admin");
   const [hitlSubmitting, setHitlSubmitting] = useState(false);
+  const [savedThreads, setSavedThreads] = useState([]);
 
   const abortRef = useRef(null);
+  const messagesListRef = useRef(null);
   const streamSessionRef = useRef(0);
   const seenSeqRef = useRef(new Set());
-  const conversationsRef = useRef(new Map());
-  const activeKeyRef = useRef(`${mode}:${boundTicketId || "__general__"}`);
-  const stateSnapshotRef = useRef({
-    threadId: "",
-    messages: [],
-    activeJob: null,
-    lastSeq: 0,
-    pendingHitl: null,
-  });
+  const hydratedKeyRef = useRef("");
 
-  stateSnapshotRef.current = { threadId, messages, activeJob, lastSeq, pendingHitl };
+  function applyLoadedState(loaded) {
+    const t = loaded?.activeThread || null;
+    setThreadId(t?.threadId || "");
+    setMessages(t?.messages || []);
+    setActiveJob(t?.activeJob || null);
+    setLastSeq(t?.lastSeq || 0);
+    setPendingHitl(t?.pendingHitl || null);
+    setSavedThreads(loaded?.threads || []);
+  }
 
   useEffect(() => {
-    const nextKey = `${mode}:${boundTicketId || "__general__"}`;
-    const prevKey = activeKeyRef.current;
-    if (prevKey !== nextKey) {
-      conversationsRef.current.set(prevKey, stateSnapshotRef.current);
-      abortRef.current?.abort();
-      streamSessionRef.current += 1;
-      seenSeqRef.current = new Set();
-      activeKeyRef.current = nextKey;
+    if (hydratedKeyRef.current === scopeKey) return;
+    abortRef.current?.abort();
+    streamSessionRef.current += 1;
+    seenSeqRef.current = new Set();
 
-      const restored = conversationsRef.current.get(nextKey);
-      if (restored) {
-        setThreadId(restored.threadId || "");
-        setMessages(restored.messages || []);
-        setActiveJob(restored.activeJob || null);
-        setLastSeq(restored.lastSeq || 0);
-        setPendingHitl(restored.pendingHitl || null);
-      } else {
-        setThreadId("");
-        setMessages([]);
-        setActiveJob(null);
-        setLastSeq(0);
-        setPendingHitl(null);
-      }
-      setLiveStep("");
-      setError("");
-      setStreaming(false);
-      setSubmitting(false);
+    const storage = typeof window !== "undefined" ? window.localStorage : null;
+    const loaded = loadScopedConversation(storage, scopeKey);
+    hydratedKeyRef.current = scopeKey;
+    applyLoadedState(loaded);
+
+    setLiveStep("");
+    setError("");
+    setStreaming(false);
+    setSubmitting(false);
+  }, [scopeKey]);
+
+  useEffect(() => {
+    if (hydratedKeyRef.current !== scopeKey) return;
+    const storage = typeof window !== "undefined" ? window.localStorage : null;
+    const updated = saveScopedConversation(storage, scopeKey, {
+      threadId,
+      messages,
+      activeJob,
+      lastSeq,
+      pendingHitl,
+    });
+    setSavedThreads(updated.threads || []);
+  }, [scopeKey, threadId, messages, activeJob, lastSeq, pendingHitl]);
+
+  useEffect(() => {
+    const el = messagesListRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
     }
-  }, [mode, boundTicketId]);
+  }, [messages, liveStep, streaming]);
 
   useEffect(() => {
     return () => {
@@ -315,6 +455,56 @@ export default function ChatWidget({
           </div>
         </div>
         <div className="btn-row">
+          {savedThreads.length > 0 && (
+            <select
+              className="thread-select"
+              aria-label="Saved conversations"
+              value={threadId || (messages.length > 0 ? "draft" : "__new__")}
+              disabled={submitting || streaming}
+              onChange={(e) => {
+                const val = e.target.value;
+                const storage = typeof window !== "undefined" ? window.localStorage : null;
+                if (val === "__new__") {
+                  const res = startNewScopedThread(storage, scopeKey);
+                  setThreadId("");
+                  setMessages([]);
+                  setActiveJob(null);
+                  setLastSeq(0);
+                  setPendingHitl(null);
+                  setSavedThreads(res.threads || []);
+                } else {
+                  const res = selectScopedThread(storage, scopeKey, val);
+                  applyLoadedState(res);
+                }
+              }}
+            >
+              {!threadId && messages.length === 0 && <option value="__new__">Current: New Chat</option>}
+              {savedThreads.map((t) => (
+                <option key={t.key} value={t.key}>
+                  {t.title} ({t.messages?.length || 0})
+                </option>
+              ))}
+            </select>
+          )}
+          {(messages.length > 0 || threadId) && !streaming && !submitting && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                const storage = typeof window !== "undefined" ? window.localStorage : null;
+                const res = startNewScopedThread(storage, scopeKey);
+                setThreadId("");
+                setMessages([]);
+                setActiveJob(null);
+                setLastSeq(0);
+                setPendingHitl(null);
+                setError("");
+                setSavedThreads(res.threads || []);
+              }}
+            >
+              + New Chat
+            </button>
+          )}
           {streaming && (
             <button
               type="button"
@@ -351,14 +541,22 @@ export default function ChatWidget({
         </div>
       )}
 
-      <div className="chat-messages">
+      <div className="chat-messages" ref={messagesListRef}>
         {messages.length === 0 && (
           <div className="empty-chat">
-            <p className="muted">
-              {mode === "copilot"
-                ? "Ask the AI Copilot about this ticket, internal KB policies, or draft a reply:"
-                : `Hi! Welcome to ${brandName} Support. Ask a question or pick a prompt below:`}
-            </p>
+            <div className="empty-hero">
+              <div className="empty-hero-badge">{mode === "copilot" ? "AI Copilot" : "24/7 Support"}</div>
+              <h4>
+                {mode === "copilot"
+                  ? "Private Agent Copilot Ready"
+                  : `How can ${brandName} help today?`}
+              </h4>
+              <p className="muted">
+                {mode === "copilot"
+                  ? "Summarize this ticket, check internal staff playbooks, or draft a polished reply."
+                  : "Ask about tickets, billing, invoices, or product troubleshooting—or try a prompt below:"}
+              </p>
+            </div>
             <div className="suggestion-list">
               {suggestions.map((s) => (
                 <button
@@ -368,7 +566,8 @@ export default function ChatWidget({
                   disabled={!token || submitting || streaming}
                   onClick={() => sendPrompt(s)}
                 >
-                  {s}
+                  <span>{s}</span>
+                  <span className="chip-arrow">→</span>
                 </button>
               ))}
             </div>
@@ -378,20 +577,29 @@ export default function ChatWidget({
         {messages.map((m, idx) => (
           <div key={idx} className={`bubble bubble-${m.role}`}>
             <div className="bubble-meta">
-              {m.role === "user"
-                ? "You"
-                : m.role === "system"
-                  ? "System / HITL"
-                  : mode === "copilot"
-                    ? "Copilot AI"
-                    : `${brandName} AI`}
+              <span className="bubble-sender">
+                {m.role === "user"
+                  ? "You"
+                  : m.role === "system"
+                    ? "System · HITL"
+                    : mode === "copilot"
+                      ? "Copilot AI"
+                      : `${brandName} AI`}
+              </span>
+              {m.streaming && <span className="pill pill-blue">Live</span>}
             </div>
-            <div className="bubble-text">{m.content}</div>
+            <div className="bubble-text">
+              {m.role === "assistant" ? (
+                <AssistantMessageContent content={m.content} onOpenTicket={onOpenTicket} />
+              ) : (
+                m.content
+              )}
+            </div>
             {m.escalatedId && onOpenTicket && (
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                style={{ marginTop: 8 }}
+                style={{ marginTop: 10 }}
                 onClick={() => onOpenTicket(m.escalatedId)}
               >
                 Ticket Escalated ({m.escalatedId.slice(0, 8)}...) → Open Ticket
@@ -401,14 +609,21 @@ export default function ChatWidget({
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                style={{ marginTop: 8 }}
-                onClick={() => onUseDraft(m.content)}
+                style={{ marginTop: 10 }}
+                onClick={() => onUseDraft(parseAssistantMessage(m.content).plainText || m.content)}
               >
                 Copy Draft to Customer Reply
               </button>
             )}
           </div>
         ))}
+
+        {(submitting || streaming) && (
+          <div className="typing-status">
+            <span className="pulse-dot" />
+            <span>{liveStep || (submitting ? "Queueing request..." : "Thinking...")}</span>
+          </div>
+        )}
       </div>
 
       {pendingHitl && pendingHitl.status === "pending" && (

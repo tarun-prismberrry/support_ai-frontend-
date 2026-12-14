@@ -160,7 +160,11 @@ export default function HomePage() {
               {brand.name} <span className="pill-dark">{brand.badge}</span>
             </div>
             <div className="brand-sub">
-              {brand.tagline} · Backend: <strong>{health}</strong>
+              {brand.tagline} ·{" "}
+              <span className="health-badge">
+                <span className={`health-dot ${health === "ready" ? "ok" : "bad"}`} />
+                Backend: <strong>{health}</strong>
+              </span>
             </div>
           </div>
         </div>

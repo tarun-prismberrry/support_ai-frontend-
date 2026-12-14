@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { apiRequest } from "../lib/api";
 import { formatUserSafeError } from "../lib/supportHelpers";
+import { formatStatusLabel, getStatusTone } from "../lib/messageFormatter";
 import ChatWidget from "./ChatWidget";
 
 export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent }) {
@@ -189,38 +190,88 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
 
       {error && <div className="alert-error">{error}</div>}
 
-      {tab === "chat" && (
-        <div className="customer-chat-grid">
-          <div className="panel">
-            <ChatWidget
-              token={token}
-              brandName={brand.name}
-              mode="customer"
-              onTrace={onTrace}
-              onSseEvent={onSseEvent}
-              onOpenTicket={(tid) => {
-                setTab("tickets");
-                loadTickets(tid);
-              }}
-            />
-          </div>
+      <div
+        className="customer-chat-grid"
+        style={{ display: tab === "chat" ? undefined : "none" }}
+      >
+        <div className="panel">
+          <ChatWidget
+            token={token}
+            brandName={brand.name}
+            orgId={user.org_id}
+            userId={user.user_id || user.id}
+            mode="customer"
+            onTrace={onTrace}
+            onSseEvent={onSseEvent}
+            onOpenTicket={(tid) => {
+              setTab("tickets");
+              loadTickets(tid);
+            }}
+          />
+        </div>
           <aside className="panel info-aside">
-            <h3>How {brand.name} AI Works</h3>
-            <p className="muted">
-              1. Your chat turns go to <code>POST /api/v1/chat</code> → Redis Stream{" "}
-              <code>stream:chat_jobs</code>.
-            </p>
-            <p className="muted">
-              2. Routine answers stay in <code>orchestrator.session_messages</code>—no ticket
-              clutter.
-            </p>
-            <p className="muted">
-              3. Only when the AI cannot resolve your issue does it raise a ticket in{" "}
-              <strong>My Escalated Tickets</strong> for a human support agent.
-            </p>
+            <div className="aside-header">
+              <h3>How {brand.name} AI Works</h3>
+              <span className="pill pill-blue">Live Orchestrator</span>
+            </div>
+            <div className="aside-steps">
+              <div className="aside-step">
+                <span className="step-num">1</span>
+                <div>
+                  <strong>Instant AI Triage</strong>
+                  <p className="muted">
+                    Questions stream in real time via <code>/api/v1/chat</code> &amp; Redis Streams.
+                  </p>
+                </div>
+              </div>
+              <div className="aside-step">
+                <span className="step-num">2</span>
+                <div>
+                  <strong>Knowledge &amp; Account Tools</strong>
+                  <p className="muted">
+                    Checks your tickets, invoices, and KB policies securely via MCP.
+                  </p>
+                </div>
+              </div>
+              <div className="aside-step">
+                <span className="step-num">3</span>
+                <div>
+                  <strong>Smart Escalation</strong>
+                  <p className="muted">
+                    Only escalates unresolved requests to <strong>My Escalated Tickets</strong> for
+                    human support.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="aside-shortcuts">
+              <span className="aside-shortcuts-title">Quick Shortcuts</span>
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setTab("tickets")}
+                >
+                  View My Tickets
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setTab("invoices")}
+                >
+                  View Invoices
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setTab("help")}
+                >
+                  Help Center
+                </button>
+              </div>
+            </div>
           </aside>
         </div>
-      )}
 
       {tab === "tickets" && (
         <div className="desk-two-col">
@@ -245,8 +296,10 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
                 >
                   <div className="ticket-title">{t.title}</div>
                   <div className="ticket-meta">
-                    <span className="pill">{t.status}</span>
-                    <span className="pill">{t.priority}</span>
+                    <span className={`pill pill-${getStatusTone(t.status)}`}>
+                      {formatStatusLabel(t.status)}
+                    </span>
+                    <span className={`pill pill-${getStatusTone(t.priority)}`}>{t.priority}</span>
                     <span>{t.category}</span>
                   </div>
                 </button>
@@ -289,8 +342,10 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
                   <div>
                     <h3>{selectedTicket.title}</h3>
                     <span className="muted">
-                      Status: <strong>{selectedTicket.status}</strong> · ID:{" "}
-                      <code>{selectedTicket.id}</code>
+                      <span className={`pill pill-${getStatusTone(selectedTicket.status)}`}>
+                        {formatStatusLabel(selectedTicket.status)}
+                      </span>{" "}
+                      · ID: <code>{selectedTicket.id}</code>
                     </span>
                   </div>
                   <div className="btn-row">
@@ -375,7 +430,9 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
                   <tr key={inv.id}>
                     <td>{inv.product_name}</td>
                     <td>
-                      <span className="pill">{inv.status}</span>
+                      <span className={`pill pill-${getStatusTone(inv.status)}`}>
+                        {formatStatusLabel(inv.status)}
+                      </span>
                     </td>
                     <td>${inv.amount}</td>
                     <td>${inv.refunded_amount}</td>

@@ -8,6 +8,7 @@ import {
   formatUserSafeError,
   getAllowedTicketTransitions,
 } from "../lib/supportHelpers";
+import { formatStatusLabel, getStatusTone } from "../lib/messageFormatter";
 import ChatWidget from "./ChatWidget";
 
 function newIdemKey() {
@@ -342,7 +343,7 @@ export default function AgentPortal({
                 Refresh
               </button>
             </div>
-            <div className="btn-row">
+            <div className="queue-filters">
               <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
                 <option value="">All statuses</option>
                 <option value="open">open (escalated)</option>
@@ -368,8 +369,10 @@ export default function AgentPortal({
                 >
                   <div className="ticket-title">{t.title}</div>
                   <div className="ticket-meta">
-                    <span className="pill">{t.status}</span>
-                    <span className="pill">{t.priority}</span>
+                    <span className={`pill pill-${getStatusTone(t.status)}`}>
+                      {formatStatusLabel(t.status)}
+                    </span>
+                    <span className={`pill pill-${getStatusTone(t.priority)}`}>{t.priority}</span>
                     <span>{t.category}</span>
                   </div>
                 </button>
@@ -483,11 +486,14 @@ export default function AgentPortal({
             <ChatWidget
               token={token}
               brandName={brand.name}
+              orgId={user.org_id}
+              userId={user.user_id || user.id}
               mode="copilot"
               boundTicketId={selected?.id || ""}
               canApproveHitl={canApproveHitl}
               onTrace={onTrace}
               onSseEvent={onSseEvent}
+              onOpenTicket={(tid) => loadTickets(tid)}
               onUseDraft={(draft) => setReplyText(draft)}
               onHitlRequired={onHitlRequired}
               onHitlResolved={onHitlResolved}
@@ -517,7 +523,9 @@ export default function AgentPortal({
                   >
                     <div className="ticket-title">{inv.product_name}</div>
                     <div className="ticket-meta">
-                      <span className="pill">{inv.status}</span>
+                      <span className={`pill pill-${getStatusTone(inv.status)}`}>
+                        {formatStatusLabel(inv.status)}
+                      </span>
                       <span>Total: ${inv.amount}</span>
                       <span>Remaining: ${rem}</span>
                     </div>
