@@ -11,6 +11,7 @@ ENV BACKEND_INTERNAL_URL=${BACKEND_INTERNAL_URL} \
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json package-lock.json next.config.mjs ./
 COPY src ./src
+COPY public ./public
 RUN npm run build
 
 FROM node:22-alpine AS runner
@@ -26,6 +27,7 @@ RUN addgroup --system --gid 1001 nodejs \
 COPY package.json package-lock.json next.config.mjs ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next
+COPY --from=builder /app/public ./public
 
 RUN chown -R nextjs:nodejs /app
 

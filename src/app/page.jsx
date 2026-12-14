@@ -146,15 +146,22 @@ export default function HomePage() {
   }
 
   const brand = getBrandForOrg(user?.org_id);
+  const isPrimaryBrand = brand.name === "ਮਿੱਤਰਾਂ ਦਾ Agent";
   const isCustomer = Boolean(user?.customer_id);
 
   return (
     <div className="shell">
       <header className="topbar" style={{ borderBottom: `3px solid ${brand.accent}` }}>
         <div className="brand-block">
-          <div className="brand-mark" style={{ background: brand.accent }}>
-            {brand.name[0]}
-          </div>
+          {isPrimaryBrand ? (
+            <div className="brand-mark-box">
+              <img src="/mitran-mark.png" alt="ਮਿੱਤਰਾਂ ਦਾ Agent" className="brand-mark-img" />
+            </div>
+          ) : (
+            <div className="brand-mark" style={{ background: brand.accent }}>
+              {brand.name[0]}
+            </div>
+          )}
           <div>
             <div className="brand-title">
               {brand.name} <span className="pill-dark">{brand.badge}</span>
@@ -200,7 +207,8 @@ export default function HomePage() {
           </section>
         ) : !user ? (
           <section className="login-card">
-            <h2>Sign in to ਮਿੱਤਰਾਂ ਦਾ Agent</h2>
+            <img src="/mitran-logo.png" alt="ਮਿੱਤਰਾਂ ਦਾ Agent" className="login-brand-logo" />
+            <h2 style={{ textAlign: "center" }}>Welcome Back</h2>
             <p className="muted">
               Pick a seeded persona above (1-click switch between Customer Chatbot &amp; Support
               Agent Desk) or sign in with credentials below:

@@ -50,6 +50,46 @@ body {
   color: #fff;
 }
 
+.brand-mark-box {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  background: #ffffff;
+  padding: 4px;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.22);
+  flex-shrink: 0;
+}
+
+.brand-mark-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.login-brand-logo {
+  max-width: 240px;
+  width: 100%;
+  height: auto;
+  margin: 0 auto 4px;
+  display: block;
+}
+
+.empty-hero-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.chat-hero-mark {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
 .brand-title {
   font-weight: 700;
   font-size: 1.05rem;

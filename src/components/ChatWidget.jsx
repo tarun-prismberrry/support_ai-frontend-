@@ -545,12 +545,21 @@ export default function ChatWidget({
         {messages.length === 0 && (
           <div className="empty-chat">
             <div className="empty-hero">
-              <div className="empty-hero-badge">{mode === "copilot" ? "AI Copilot" : "24/7 Support"}</div>
-              <h4>
-                {mode === "copilot"
-                  ? "Private Agent Copilot Ready"
-                  : `How can ${brandName} help today?`}
-              </h4>
+              <div className="empty-hero-top">
+                {brandName === "ਮਿੱਤਰਾਂ ਦਾ Agent" && (
+                  <img src="/mitran-mark.png" alt="ਮਿੱਤਰਾਂ ਦਾ Agent" className="chat-hero-mark" />
+                )}
+                <div>
+                  <div className="empty-hero-badge">
+                    {mode === "copilot" ? "AI Copilot" : "24/7 Support"}
+                  </div>
+                  <h4>
+                    {mode === "copilot"
+                      ? "Private Agent Copilot Ready"
+                      : `How can ${brandName} help today?`}
+                  </h4>
+                </div>
+              </div>
               <p className="muted">
                 {mode === "copilot"
                   ? "Summarize this ticket, check internal staff playbooks, or draft a polished reply."
