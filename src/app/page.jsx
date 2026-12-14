@@ -1,20 +1,69 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import AgentPortal from "../components/AgentPortal";
 import CustomerPortal from "../components/CustomerPortal";
 import TelemetryDrawer from "../components/TelemetryDrawer";
-import { TEST_PERSONAS, apiRequest, getBrandForOrg } from "../lib/api";
+import { TEST_PERSONAS, apiRequest, getBrandForOrg, setUnauthorizedHandler } from "../lib/api";
+import { formatUserSafeError } from "../lib/supportHelpers";
 
 export default function HomePage() {
   const [token, setToken] = useState("");
   const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [submittingAuth, setSubmittingAuth] = useState(false);
   const [health, setHealth] = useState("checking...");
   const [email, setEmail] = useState("charlie@customer.com");
   const [password, setPassword] = useState("Password123!");
   const [authError, setAuthError] = useState("");
   const [traces, setTraces] = useState([]);
   const [sseEvents, setSseEvents] = useState([]);
+  const [pendingHitls, setPendingHitls] = useState([]);
+  const handlingUnauthRef = useRef(false);
+
+  const handleUnauthorized = useCallback(() => {
+    if (handlingUnauthRef.current) return;
+    handlingUnauthRef.current = true;
+    localStorage.removeItem("support_ai_token");
+    setToken("");
+    setUser(null);
+    setAuthError("UNAUTHORIZED (401): Session expired or invalid. Please sign in again.");
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(handleUnauthorized);
+    return () => setUnauthorizedHandler(null);
+  }, [handleUnauthorized]);
+
+  const handleHitlRequired = useCallback((pending) => {
+    if (!pending?.invoice_id) return;
+    setPendingHitls((prev) => {
+      const key = pending.execution_id || pending.job_id || `${pending.invoice_id}:${pending.amount}`;
+      const next = [pending, ...prev.filter((p) => (p.execution_id || p.job_id || `${p.invoice_id}:${p.amount}`) !== key)];
+      try {
+        localStorage.setItem("support_ai_pending_hitls", JSON.stringify(next.slice(0, 20)));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next.slice(0, 20);
+    });
+  }, []);
+
+  const handleHitlResolved = useCallback((resolvedKey, finalStatus = "resolved") => {
+    setPendingHitls((prev) => {
+      const next = prev.map((p) =>
+        (p.execution_id || p.job_id || `${p.invoice_id}:${p.amount}`) === resolvedKey
+          ? { ...p, status: finalStatus }
+          : p
+      );
+      try {
+        localStorage.setItem("support_ai_pending_hitls", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
 
   const addTrace = useCallback((entry) => {
     setTraces((prev) => [entry, ...prev].slice(0, 60));
@@ -39,26 +88,39 @@ export default function HomePage() {
         token: activeToken,
         onTrace: addTrace,
       });
+      handlingUnauthRef.current = false;
       setUser(me);
       setAuthError("");
     } catch (err) {
       setUser(null);
       setToken("");
       localStorage.removeItem("support_ai_token");
-      setAuthError(`${err.code}: ${err.message}`);
+      setAuthError(formatUserSafeError(err));
+    } finally {
+      setAuthLoading(false);
     }
   }
 
   useEffect(() => {
     checkHealth();
+    try {
+      const savedHitls = JSON.parse(localStorage.getItem("support_ai_pending_hitls") || "[]");
+      if (Array.isArray(savedHitls)) setPendingHitls(savedHitls);
+    } catch {
+      // ignore
+    }
     const saved = localStorage.getItem("support_ai_token");
     if (saved) {
       setToken(saved);
       loadMe(saved);
+    } else {
+      setAuthLoading(false);
     }
   }, []);
 
   async function loginWith(targetEmail, targetPassword) {
+    if (submittingAuth) return;
+    setSubmittingAuth(true);
     setAuthError("");
     try {
       const res = await apiRequest("/api/v1/auth/login", {
@@ -66,11 +128,14 @@ export default function HomePage() {
         body: { email: targetEmail, password: targetPassword },
         onTrace: addTrace,
       });
+      handlingUnauthRef.current = false;
       localStorage.setItem("support_ai_token", res.access_token);
       setToken(res.access_token);
       await loadMe(res.access_token);
     } catch (err) {
-      setAuthError(`${err.code}: ${err.message}`);
+      setAuthError(formatUserSafeError(err));
+    } finally {
+      setSubmittingAuth(false);
     }
   }
 
@@ -125,7 +190,11 @@ export default function HomePage() {
       </header>
 
       <main className="main-area">
-        {!user ? (
+        {authLoading ? (
+          <section className="login-card">
+            <p className="muted">Restoring session...</p>
+          </section>
+        ) : !user ? (
           <section className="login-card">
             <h2>Sign in to ਮਿੱਤਰਾਂ ਦਾ Agent</h2>
             <p className="muted">
@@ -152,8 +221,8 @@ export default function HomePage() {
                 placeholder="Password"
                 required
               />
-              <button type="submit" className="btn btn-primary">
-                Sign In
+              <button type="submit" className="btn btn-primary" disabled={submittingAuth}>
+                {submittingAuth ? "Signing In..." : "Sign In"}
               </button>
             </form>
             {authError && <div className="alert-error">{authError}</div>}
@@ -173,6 +242,9 @@ export default function HomePage() {
             brand={brand}
             onTrace={addTrace}
             onSseEvent={addSseEvent}
+            pendingHitls={pendingHitls}
+            onHitlRequired={handleHitlRequired}
+            onHitlResolved={handleHitlResolved}
           />
         )}
       </main>

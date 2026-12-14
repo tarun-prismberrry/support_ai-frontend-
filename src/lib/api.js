@@ -73,6 +73,12 @@ export class ApiError extends Error {
   }
 }
 
+let unauthorizedHandler = null;
+
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = typeof handler === "function" ? handler : null;
+}
+
 export async function apiRequest(
   path,
   { method = "GET", token = "", body = null, onTrace = null } = {}
@@ -111,6 +117,9 @@ export async function apiRequest(
   }
 
   if (!resp.ok) {
+    if (resp.status === 401 && unauthorizedHandler && token) {
+      unauthorizedHandler();
+    }
     const err = json?.error;
     throw new ApiError(
       resp.status,
@@ -156,6 +165,9 @@ export async function streamChatJob({
   }
 
   if (!resp.ok) {
+    if (resp.status === 401 && unauthorizedHandler && token) {
+      unauthorizedHandler();
+    }
     const text = await resp.text();
     let json = null;
     try {

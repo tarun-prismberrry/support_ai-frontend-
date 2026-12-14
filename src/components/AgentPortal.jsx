@@ -2,15 +2,32 @@
 
 import { useEffect, useState } from "react";
 import { apiRequest } from "../lib/api";
+import {
+  buildApproveRefundBody,
+  buildRejectRefundBody,
+  formatUserSafeError,
+  getAllowedTicketTransitions,
+} from "../lib/supportHelpers";
 import ChatWidget from "./ChatWidget";
 
 function newIdemKey() {
   return `ui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export default function AgentPortal({ token, user, brand, onTrace, onSseEvent }) {
+export default function AgentPortal({
+  token,
+  user,
+  brand,
+  onTrace,
+  onSseEvent,
+  pendingHitls = [],
+  onHitlRequired = null,
+  onHitlResolved = null,
+}) {
   const isAdmin =
     user.permissions.includes("*") || user.permissions.includes("role.manage");
+  const canApproveHitl =
+    user.permissions.includes("*") || user.permissions.includes("refund.approve");
   const [tab, setTab] = useState("inbox");
 
   // Inbox state
@@ -43,6 +60,12 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
   const [users, setUsers] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [error, setError] = useState("");
+  const [submittingStatus, setSubmittingStatus] = useState(false);
+  const [submittingReply, setSubmittingReply] = useState(false);
+  const [submittingNote, setSubmittingNote] = useState(false);
+  const [submittingBilling, setSubmittingBilling] = useState(false);
+  const [submittingHitlKey, setSubmittingHitlKey] = useState("");
+  const [hitlRejectReason, setHitlRejectReason] = useState("Rejected by Org Admin");
 
   async function loadTickets(selectId = null) {
     setError("");
@@ -133,7 +156,13 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
   }, [tab, statusFilter]);
 
   async function handleStatusChange(nextStatus) {
-    if (!selected) return;
+    if (!selected || submittingStatus) return;
+    const allowed = getAllowedTicketTransitions(selected.status, true);
+    if (!allowed.includes(nextStatus)) {
+      setError(`CONFLICT (409): Invalid status transition from '${selected.status}' to '${nextStatus}'.`);
+      return;
+    }
+    setSubmittingStatus(true);
     setError("");
     try {
       const updated = await apiRequest(`/api/v1/tickets/${selected.id}/status`, {
@@ -145,13 +174,16 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
       setSelected(updated);
       await loadTickets(updated.id);
     } catch (err) {
-      setError(`${err.code} (${err.status}): ${err.message}`);
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingStatus(false);
     }
   }
 
   async function handleSendReply(e) {
     e.preventDefault();
-    if (!selected || !replyText.trim()) return;
+    if (!selected || !replyText.trim() || submittingReply) return;
+    setSubmittingReply(true);
     setError("");
     try {
       await apiRequest(`/api/v1/tickets/${selected.id}/messages`, {
@@ -163,13 +195,16 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
       setReplyText("");
       await openTicket(selected);
     } catch (err) {
-      setError(`${err.code}: ${err.message}`);
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingReply(false);
     }
   }
 
   async function handleAddNote(e) {
     e.preventDefault();
-    if (!selected || !noteText.trim()) return;
+    if (!selected || !noteText.trim() || submittingNote) return;
+    setSubmittingNote(true);
     setError("");
     try {
       await apiRequest(`/api/v1/tickets/${selected.id}/notes`, {
@@ -181,12 +216,15 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
       setNoteText("");
       await openTicket(selected);
     } catch (err) {
-      setError(`${err.code}: ${err.message}`);
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingNote(false);
     }
   }
 
   async function handleApproveRefund() {
-    if (!invoiceId) return;
+    if (!invoiceId || submittingBilling) return;
+    setSubmittingBilling(true);
     setError("");
     setBillingResult(null);
     try {
@@ -199,13 +237,47 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
       setApprovalToken(res.approval_token);
       setBillingResult(res);
     } catch (err) {
-      setError(`${err.code} (${err.status}): ${err.message}`);
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingBilling(false);
+    }
+  }
+
+  async function handlePendingHitlDecision(pending, decision) {
+    const key = pending.execution_id || pending.job_id || `${pending.invoice_id}:${pending.amount}`;
+    if (!pending?.invoice_id || submittingHitlKey) return;
+    setSubmittingHitlKey(key);
+    setError("");
+    setBillingResult(null);
+    try {
+      const res =
+        decision === "approved"
+          ? await apiRequest(`/api/v1/invoices/${pending.invoice_id}/approve-refund`, {
+              method: "POST",
+              token,
+              onTrace,
+              body: buildApproveRefundBody(pending),
+            })
+          : await apiRequest(`/api/v1/invoices/${pending.invoice_id}/reject-refund`, {
+              method: "POST",
+              token,
+              onTrace,
+              body: buildRejectRefundBody(pending, hitlRejectReason),
+            });
+      setBillingResult(res);
+      if (onHitlResolved) onHitlResolved(key, decision);
+      await loadInvoices();
+    } catch (err) {
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingHitlKey("");
     }
   }
 
   async function handleIssueRefund(e) {
     e.preventDefault();
-    if (!invoiceId) return;
+    if (!invoiceId || submittingBilling) return;
+    setSubmittingBilling(true);
     setError("");
     setBillingResult(null);
     try {
@@ -223,7 +295,9 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
       setBillingResult(res);
       await loadInvoices();
     } catch (err) {
-      setError(`${err.code} (${err.status}): ${err.message}`);
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingBilling(false);
     }
   }
 
@@ -316,18 +390,29 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
                     </span>
                   </div>
                   <div className="btn-row">
-                    {["open", "in_progress", "resolved", "closed"].map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        className={`btn btn-sm ${
-                          selected.status === st ? "btn-primary" : "btn-ghost"
-                        }`}
-                        onClick={() => handleStatusChange(st)}
-                      >
-                        {st}
-                      </button>
-                    ))}
+                    {["open", "in_progress", "resolved", "closed"].map((st) => {
+                      const allowed = getAllowedTicketTransitions(selected.status, true);
+                      const isCurrent = selected.status === st;
+                      const isValidNext = allowed.includes(st);
+                      return (
+                        <button
+                          key={st}
+                          type="button"
+                          disabled={submittingStatus || isCurrent || !isValidNext}
+                          title={
+                            isCurrent
+                              ? "Current status"
+                              : isValidNext
+                                ? `Transition to ${st}`
+                                : `Transition from ${selected.status} to ${st} is not permitted`
+                          }
+                          className={`btn btn-sm ${isCurrent ? "btn-primary" : "btn-ghost"}`}
+                          onClick={() => handleStatusChange(st)}
+                        >
+                          {st}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -354,8 +439,12 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
                     onChange={(e) => setReplyText(e.target.value)}
                     placeholder="Official reply to customer (saved in ticket_messages)..."
                   />
-                  <button type="submit" className="btn btn-primary">
-                    Send Reply
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={submittingReply || !replyText.trim()}
+                  >
+                    {submittingReply ? "Sending..." : "Send Reply"}
                   </button>
                 </form>
 
@@ -374,8 +463,12 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
                       onChange={(e) => setNoteText(e.target.value)}
                       placeholder="Add private staff whisper..."
                     />
-                    <button type="submit" className="btn btn-ghost">
-                      Save Note
+                    <button
+                      type="submit"
+                      className="btn btn-ghost"
+                      disabled={submittingNote || !noteText.trim()}
+                    >
+                      {submittingNote ? "Saving..." : "Save Note"}
                     </button>
                   </form>
                 </div>
@@ -392,9 +485,12 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
               brandName={brand.name}
               mode="copilot"
               boundTicketId={selected?.id || ""}
+              canApproveHitl={canApproveHitl}
               onTrace={onTrace}
               onSseEvent={onSseEvent}
               onUseDraft={(draft) => setReplyText(draft)}
+              onHitlRequired={onHitlRequired}
+              onHitlResolved={onHitlResolved}
             />
           </div>
         </div>
@@ -432,6 +528,61 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
           </div>
 
           <div className="panel">
+            <h3>Pending Orchestrator HITL Approvals</h3>
+            {pendingHitls.filter((h) => h.status === "pending").length === 0 ? (
+              <p className="muted" style={{ marginBottom: 14 }}>
+                No pending AI HITL refund requests.
+              </p>
+            ) : (
+              <div className="list-stack" style={{ marginBottom: 16 }}>
+                <input
+                  value={hitlRejectReason}
+                  onChange={(e) => setHitlRejectReason(e.target.value)}
+                  placeholder="Rejection reason (min 3 chars)"
+                  style={{ marginBottom: 6 }}
+                />
+                {pendingHitls
+                  .filter((h) => h.status === "pending")
+                  .map((h) => {
+                    const hKey = h.execution_id || h.job_id || `${h.invoice_id}:${h.amount}`;
+                    const busy = submittingHitlKey === hKey;
+                    return (
+                      <div key={hKey} className="notes-box">
+                        <div>
+                          <strong>${h.amount}</strong> on invoice <code>{h.invoice_id}</code>
+                        </div>
+                        <div className="muted" style={{ fontSize: "0.82em", margin: "4px 0" }}>
+                          mode={h.mode || "?"} · exec={h.execution_id || "none"} · job=
+                          {h.job_id || "none"}
+                        </div>
+                        <div className="btn-row">
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={busy || Boolean(submittingHitlKey)}
+                            onClick={() => handlePendingHitlDecision(h, "approved")}
+                          >
+                            {busy ? "Processing..." : "Approve & Resume"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={
+                              busy ||
+                              Boolean(submittingHitlKey) ||
+                              hitlRejectReason.trim().length < 3
+                            }
+                            onClick={() => handlePendingHitlDecision(h, "rejected")}
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+
             <h3>Direct HITL Refund Console (&gt; $100 Requires Admin Token)</h3>
             <form onSubmit={handleIssueRefund} className="stack-form">
               <label>
@@ -486,10 +637,15 @@ export default function AgentPortal({ token, user, brand, onTrace, onSseEvent })
                 />
               </label>
               <div className="btn-row">
-                <button type="button" className="btn btn-ghost" onClick={handleApproveRefund}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={submittingBilling}
+                  onClick={handleApproveRefund}
+                >
                   1. Mint Admin Approval Token
                 </button>
-                <button type="submit" className="btn btn-primary">
+                <button type="submit" className="btn btn-primary" disabled={submittingBilling}>
                   2. Execute Refund
                 </button>
               </div>

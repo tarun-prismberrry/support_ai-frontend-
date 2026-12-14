@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ApiError, apiRequest, setUnauthorizedHandler } from "../src/lib/api.js";
+import {
+  buildApproveRefundBody,
+  buildChatRequestBody,
+  buildRejectRefundBody,
+  formatUserSafeError,
+  getAllowedTicketTransitions,
+  parseHitlRequiredEvent,
+} from "../src/lib/supportHelpers.js";
+
+test("buildChatRequestBody sends explicit customer and copilot modes with thread/ticket IDs", () => {
+  assert.deepEqual(
+    buildChatRequestBody({
+      message: "List my tickets",
+      mode: "customer",
+      threadId: "",
+      boundTicketId: "",
+    }),
+    {
+      message: "List my tickets",
+      mode: "customer",
+      thread_id: null,
+      ticket_id: null,
+    }
+  );
+
+  assert.deepEqual(
+    buildChatRequestBody({
+      message: "Summarize ticket",
+      mode: "copilot",
+      threadId: "t-1",
+      boundTicketId: "tk-1",
+    }),
+    {
+      message: "Summarize ticket",
+      mode: "copilot",
+      thread_id: "t-1",
+      ticket_id: "tk-1",
+    }
+  );
+});
+
+test("parseHitlRequiredEvent captures correlation fields and rejects malformed payloads", () => {
+  const bad = parseHitlRequiredEvent({ amount: "120.00" });
+  assert.equal(bad.valid, false);
+
+  const ok = parseHitlRequiredEvent(
+    {
+      invoice_id: "inv-1",
+      amount: "120.00",
+      execution_id: "exec-1",
+      reason: "duplicate charge",
+      idempotency_key: "idem-12345678",
+    },
+    { job_id: "job-1", thread_id: "thr-1", mode: "copilot" },
+    "tck-1"
+  );
+  assert.equal(ok.valid, true);
+  assert.equal(ok.pending.job_id, "job-1");
+  assert.equal(ok.pending.execution_id, "exec-1");
+  assert.equal(ok.pending.thread_id, "thr-1");
+  assert.equal(ok.pending.mode, "copilot");
+  assert.equal(ok.pending.ticket_id, "tck-1");
+  assert.equal(ok.pending.status, "pending");
+});
+
+test("buildApproveRefundBody and buildRejectRefundBody include full Backend correlation fields", () => {
+  const pending = {
+    invoice_id: "inv-1",
+    amount: "120.00",
+    job_id: "job-1",
+    execution_id: "exec-1",
+    thread_id: "thr-1",
+    mode: "copilot",
+    reason: "duplicate charge",
+    idempotency_key: "idem-12345678",
+  };
+  assert.deepEqual(buildApproveRefundBody(pending), {
+    amount: "120.00",
+    job_id: "job-1",
+    execution_id: "exec-1",
+    thread_id: "thr-1",
+    mode: "copilot",
+    reason: "duplicate charge",
+    idempotency_key: "idem-12345678",
+  });
+  assert.deepEqual(buildRejectRefundBody(pending, "Not eligible"), {
+    amount: "120.00",
+    reason: "Not eligible",
+    job_id: "job-1",
+    execution_id: "exec-1",
+    thread_id: "thr-1",
+    mode: "copilot",
+  });
+});
+
+test("getAllowedTicketTransitions enforces Backend state machine", () => {
+  assert.deepEqual(getAllowedTicketTransitions("open", true), ["in_progress", "resolved", "closed"]);
+  assert.deepEqual(getAllowedTicketTransitions("resolved", true), ["closed", "in_progress"]);
+  assert.deepEqual(getAllowedTicketTransitions("closed", true), ["in_progress"]);
+  assert.deepEqual(getAllowedTicketTransitions("resolved", false), ["closed"]);
+  assert.deepEqual(getAllowedTicketTransitions("open", false), []);
+});
+
+test("formatUserSafeError maps HTTP statuses and redacts JWTs", () => {
+  assert.match(formatUserSafeError(new ApiError(401, "UNAUTHORIZED", "bad")), /401/);
+  assert.match(formatUserSafeError(new ApiError(403, "FORBIDDEN", "denied")), /FORBIDDEN \(403\)/);
+  assert.match(formatUserSafeError(new ApiError(409, "CONFLICT", "dup")), /CONFLICT \(409\)/);
+  assert.match(formatUserSafeError(new ApiError(429, "RATE_LIMITED", "slow")), /429/);
+  assert.match(formatUserSafeError(new ApiError(503, "UNAVAILABLE", "down")), /503/);
+  const redacted = formatUserSafeError(
+    new ApiError(400, "BAD", "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig leaked")
+  );
+  assert.equal(redacted.includes("eyJ"), false);
+});
+
+test("apiRequest triggers unauthorized handler on 401 but NOT on 403", async () => {
+  const origFetch = globalThis.fetch;
+  let unauthCount = 0;
+  setUnauthorizedHandler(() => {
+    unauthCount += 1;
+  });
+
+  try {
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: { code: "FORBIDDEN", message: "No perm" } }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      });
+    await assert.rejects(() => apiRequest("/api/v1/test", { token: "tok" }), { status: 403 });
+    assert.equal(unauthCount, 0);
+
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Expired" } }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    await assert.rejects(() => apiRequest("/api/v1/test", { token: "tok" }), { status: 401 });
+    assert.equal(unauthCount, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    setUnauthorizedHandler(null);
+  }
+});

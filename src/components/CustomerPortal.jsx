@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { apiRequest } from "../lib/api";
+import { formatUserSafeError } from "../lib/supportHelpers";
 import ChatWidget from "./ChatWidget";
 
 export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent }) {
@@ -17,6 +18,9 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
   const [newDesc, setNewDesc] = useState("");
   const [newCategory, setNewCategory] = useState("billing");
   const [error, setError] = useState("");
+  const [submittingTicket, setSubmittingTicket] = useState(false);
+  const [submittingReply, setSubmittingReply] = useState(false);
+  const [submittingClose, setSubmittingClose] = useState(false);
 
   async function loadTickets(targetId = null) {
     setError("");
@@ -83,6 +87,8 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
 
   async function handleCreateTicket(e) {
     e.preventDefault();
+    if (submittingTicket) return;
+    setSubmittingTicket(true);
     setError("");
     try {
       const created = await apiRequest("/api/v1/tickets", {
@@ -101,13 +107,16 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
       setNewDesc("");
       await loadTickets(created.id);
     } catch (err) {
-      setError(`${err.code}: ${err.message}`);
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingTicket(false);
     }
   }
 
   async function handleReply(e) {
     e.preventDefault();
-    if (!selectedTicket || !replyText.trim()) return;
+    if (!selectedTicket || !replyText.trim() || submittingReply) return;
+    setSubmittingReply(true);
     setError("");
     try {
       await apiRequest(`/api/v1/tickets/${selectedTicket.id}/messages`, {
@@ -119,12 +128,15 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
       setReplyText("");
       await openTicket(selectedTicket);
     } catch (err) {
-      setError(`${err.code}: ${err.message}`);
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingReply(false);
     }
   }
 
   async function handleCloseTicket() {
-    if (!selectedTicket) return;
+    if (!selectedTicket || submittingClose) return;
+    setSubmittingClose(true);
     setError("");
     try {
       const updated = await apiRequest(`/api/v1/tickets/${selectedTicket.id}/status`, {
@@ -136,7 +148,9 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
       setSelectedTicket(updated);
       await loadTickets(updated.id);
     } catch (err) {
-      setError(`${err.code} (${err.status}): ${err.message}`);
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingClose(false);
     }
   }
 
