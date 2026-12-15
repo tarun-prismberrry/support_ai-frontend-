@@ -33,13 +33,18 @@ export default function AgentPortal({
 
   // Inbox state
   const [tickets, setTickets] = useState([]);
+  const [agents, setAgents] = useState([]);
   const [statusFilter, setStatusFilter] = useState("");
+  const [assignmentFilter, setAssignmentFilter] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [selected, setSelected] = useState(null);
   const [messages, setMessages] = useState([]);
   const [notes, setNotes] = useState([]);
   const [replyText, setReplyText] = useState("");
   const [noteText, setNoteText] = useState("");
+  const [myAvailable, setMyAvailable] = useState(user.is_available !== false);
+  const [submittingAvailability, setSubmittingAvailability] = useState(false);
+  const [submittingAssign, setSubmittingAssign] = useState(false);
 
   // Billing state
   const [invoices, setInvoices] = useState([]);
@@ -60,6 +65,8 @@ export default function AgentPortal({
   const [permissions, setPermissions] = useState([]);
   const [users, setUsers] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [routingSettings, setRoutingSettings] = useState(null);
+  const [savingRouting, setSavingRouting] = useState(false);
   const [error, setError] = useState("");
   const [submittingStatus, setSubmittingStatus] = useState(false);
   const [submittingReply, setSubmittingReply] = useState(false);
@@ -68,17 +75,47 @@ export default function AgentPortal({
   const [submittingHitlKey, setSubmittingHitlKey] = useState("");
   const [hitlRejectReason, setHitlRejectReason] = useState("Rejected by Org Admin");
 
+  const myUserId = user.user_id || user.id;
+
+  function agentLabel(agentId) {
+    if (!agentId) return "Unassigned";
+    const match = agents.find((a) => a.id === agentId);
+    return match ? match.full_name : `${agentId.slice(0, 8)}...`;
+  }
+
+  async function loadAgents() {
+    try {
+      const list = await apiRequest("/api/v1/users/agents", { token, onTrace });
+      setAgents(list);
+      const me = list.find((a) => a.id === myUserId);
+      if (me) setMyAvailable(me.is_available);
+    } catch {
+      // Non-blocking if caller only has restricted views
+    }
+  }
+
   async function loadTickets(selectId = null) {
     setError("");
     try {
       const params = new URLSearchParams({ limit: "30" });
       if (statusFilter) params.set("status", statusFilter);
+      if (assignmentFilter === "unassigned") {
+        params.set("unassigned", "true");
+      } else if (assignmentFilter === "mine" && myUserId) {
+        params.set("assigned_agent_id", myUserId);
+      } else if (assignmentFilter) {
+        params.set("assigned_agent_id", assignmentFilter);
+      }
       if (searchQuery.trim()) params.set("query", searchQuery.trim());
-      const rows = await apiRequest(`/api/v1/tickets?${params}`, { token, onTrace });
+      const [rows] = await Promise.all([
+        apiRequest(`/api/v1/tickets?${params}`, { token, onTrace }),
+        loadAgents(),
+      ]);
       setTickets(rows);
       const target = selectId || selected?.id;
       const found = target ? rows.find((r) => r.id === target) : rows[0];
       if (found) await openTicket(found);
+      else setSelected(null);
     } catch (err) {
       setError(`${err.code}: ${err.message}`);
     }
@@ -134,16 +171,18 @@ export default function AgentPortal({
   async function loadAdminData() {
     setError("");
     try {
-      const [r, p, u, a] = await Promise.all([
+      const [r, p, u, a, rs] = await Promise.all([
         apiRequest("/api/v1/roles", { token, onTrace }),
         apiRequest("/api/v1/permissions", { token, onTrace }),
         apiRequest("/api/v1/users?limit=25", { token, onTrace }),
         apiRequest("/api/v1/audit-logs?limit=20", { token, onTrace }),
+        apiRequest("/api/v1/orgs/routing-settings", { token, onTrace }),
       ]);
       setRoles(r);
       setPermissions(p);
       setUsers(u);
       setAuditLogs(a);
+      setRoutingSettings(rs);
     } catch (err) {
       setError(`${err.code} (${err.status}): ${err.message}`);
     }
@@ -154,7 +193,111 @@ export default function AgentPortal({
     if (tab === "billing") loadInvoices();
     if (tab === "kb") loadKb();
     if (tab === "admin") loadAdminData();
-  }, [tab, statusFilter]);
+  }, [tab, statusFilter, assignmentFilter]);
+
+  async function handleAssignAgent(nextAgentId) {
+    if (!selected || submittingAssign) return;
+    setSubmittingAssign(true);
+    setError("");
+    try {
+      const updated = await apiRequest(`/api/v1/tickets/${selected.id}/assign`, {
+        method: "PATCH",
+        token,
+        onTrace,
+        body: { assigned_agent_id: nextAgentId || null },
+      });
+      setSelected(updated);
+      await loadTickets(updated.id);
+    } catch (err) {
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingAssign(false);
+    }
+  }
+
+  async function handleClaimTicket() {
+    if (!selected || submittingAssign) return;
+    setSubmittingAssign(true);
+    setError("");
+    try {
+      const updated = await apiRequest(`/api/v1/tickets/${selected.id}/claim`, {
+        method: "POST",
+        token,
+        onTrace,
+        body: {},
+      });
+      setSelected(updated);
+      await loadTickets(updated.id);
+    } catch (err) {
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingAssign(false);
+    }
+  }
+
+  async function handleAutoAssign() {
+    if (!selected || submittingAssign) return;
+    setSubmittingAssign(true);
+    setError("");
+    try {
+      const updated = await apiRequest(`/api/v1/tickets/${selected.id}/auto-assign`, {
+        method: "POST",
+        token,
+        onTrace,
+        body: { force: Boolean(selected.assigned_agent_id) },
+      });
+      setSelected(updated);
+      await loadTickets(updated.id);
+    } catch (err) {
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingAssign(false);
+    }
+  }
+
+  async function handleToggleAvailability() {
+    if (submittingAvailability) return;
+    setSubmittingAvailability(true);
+    setError("");
+    try {
+      const updated = await apiRequest("/api/v1/users/me/availability", {
+        method: "PATCH",
+        token,
+        onTrace,
+        body: { is_available: !myAvailable },
+      });
+      setMyAvailable(updated.is_available);
+      await loadAgents();
+    } catch (err) {
+      setError(formatUserSafeError(err));
+    } finally {
+      setSubmittingAvailability(false);
+    }
+  }
+
+  async function handleSaveRoutingSettings(e) {
+    e.preventDefault();
+    if (!routingSettings || savingRouting) return;
+    setSavingRouting(true);
+    setError("");
+    try {
+      const updated = await apiRequest("/api/v1/orgs/routing-settings", {
+        method: "PUT",
+        token,
+        onTrace,
+        body: {
+          auto_assign_enabled: routingSettings.auto_assign_enabled,
+          strategy: routingSettings.strategy,
+          assign_on_escalation_only: routingSettings.assign_on_escalation_only,
+        },
+      });
+      setRoutingSettings(updated);
+    } catch (err) {
+      setError(formatUserSafeError(err));
+    } finally {
+      setSavingRouting(false);
+    }
+  }
 
   async function handleStatusChange(nextStatus) {
     if (!selected || submittingStatus) return;
@@ -322,9 +465,19 @@ export default function AgentPortal({
             </button>
           ))}
         </div>
-        <span className="pill pill-blue">
-          Staff Workspace · {user.role} ({brand.name})
-        </span>
+        <div className="btn-row">
+          <button
+            type="button"
+            className={`btn btn-sm ${myAvailable ? "btn-primary" : "btn-ghost"}`}
+            disabled={submittingAvailability}
+            onClick={handleToggleAvailability}
+          >
+            {myAvailable ? "Available for Routing" : "Away (Paused)"}
+          </button>
+          <span className="pill pill-blue">
+            Staff Workspace · {user.role} ({brand.name})
+          </span>
+        </div>
       </div>
 
       {error && <div className="alert-error">{error}</div>}
@@ -351,6 +504,20 @@ export default function AgentPortal({
                 <option value="resolved">resolved</option>
                 <option value="closed">closed</option>
               </select>
+              <select value={assignmentFilter} onChange={(e) => setAssignmentFilter(e.target.value)}>
+                <option value="">All assignees</option>
+                <option value="mine">My Assigned</option>
+                <option value="unassigned">Unassigned Queue</option>
+                {agents.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.full_name} (
+                    {a.max_active_tickets
+                      ? `${a.active_ticket_count}/${a.max_active_tickets}`
+                      : `${a.active_ticket_count} active`}
+                    )
+                  </option>
+                ))}
+              </select>
               <input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -373,6 +540,7 @@ export default function AgentPortal({
                       {formatStatusLabel(t.status)}
                     </span>
                     <span className={`pill pill-${getStatusTone(t.priority)}`}>{t.priority}</span>
+                    <span className="pill">{agentLabel(t.assigned_agent_id)}</span>
                     <span>{t.category}</span>
                   </div>
                 </button>
@@ -389,8 +557,46 @@ export default function AgentPortal({
                     <h3>{selected.title}</h3>
                     <span className="muted">
                       Customer: <code>{selected.customer_id.slice(0, 8)}...</code> ·{" "}
-                      <code>{selected.status}</code>
+                      <code>{selected.status}</code> · Assignee:{" "}
+                      <strong>{agentLabel(selected.assigned_agent_id)}</strong>
                     </span>
+                  </div>
+                  <div className="btn-row">
+                    <select
+                      aria-label="Assign Agent"
+                      value={selected.assigned_agent_id || ""}
+                      disabled={submittingAssign}
+                      onChange={(e) => handleAssignAgent(e.target.value)}
+                    >
+                      <option value="">-- Unassigned --</option>
+                      {agents.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.full_name} (
+                          {a.max_active_tickets
+                            ? `${a.active_ticket_count}/${a.max_active_tickets}`
+                            : `${a.active_ticket_count} active`}
+                          {a.is_available ? "" : " · Away"})
+                        </option>
+                      ))}
+                    </select>
+                    {!selected.assigned_agent_id && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={submittingAssign}
+                        onClick={handleClaimTicket}
+                      >
+                        Claim
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={submittingAssign}
+                      onClick={handleAutoAssign}
+                    >
+                      {selected.assigned_agent_id ? "Re-Route Auto" : "Auto-Assign"}
+                    </button>
                   </div>
                   <div className="btn-row">
                     {["open", "in_progress", "resolved", "closed"].map((st) => {
@@ -703,6 +909,54 @@ export default function AgentPortal({
       {tab === "admin" && isAdmin && (
         <div className="desk-two-col">
           <div className="panel">
+            <h3>Ticket Auto-Routing Settings</h3>
+            {routingSettings ? (
+              <form onSubmit={handleSaveRoutingSettings} className="kb-card">
+                <div className="btn-row">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={routingSettings.auto_assign_enabled}
+                      onChange={(e) =>
+                        setRoutingSettings({
+                          ...routingSettings,
+                          auto_assign_enabled: e.target.checked,
+                        })
+                      }
+                    />{" "}
+                    Auto-Assign Enabled
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={routingSettings.assign_on_escalation_only}
+                      onChange={(e) =>
+                        setRoutingSettings({
+                          ...routingSettings,
+                          assign_on_escalation_only: e.target.checked,
+                        })
+                      }
+                    />{" "}
+                    Escalation Only
+                  </label>
+                  <select
+                    value={routingSettings.strategy}
+                    onChange={(e) =>
+                      setRoutingSettings({ ...routingSettings, strategy: e.target.value })
+                    }
+                  >
+                    <option value="round_robin">round_robin</option>
+                    <option value="least_loaded">least_loaded</option>
+                  </select>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={savingRouting}>
+                    {savingRouting ? "Saving..." : "Save Routing"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <p className="muted">Loading routing settings...</p>
+            )}
+
             <h3>Dynamic Roles ({roles.length}) & Permissions ({permissions.length})</h3>
             <div className="list-stack">
               {roles.map((r) => (
