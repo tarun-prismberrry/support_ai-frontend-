@@ -83,14 +83,18 @@ export async function apiRequest(
   path,
   { method = "GET", token = "", body = null, onTrace = null } = {}
 ) {
-  const headers = { "Content-Type": "application/json" };
+  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
+  const headers = {};
+  if (!isFormData) {
+    headers["Content-Type"] = "application/json";
+  }
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const startedAt = performance.now();
   const resp = await fetch(`${BASE_URL}${path}`, {
     method,
     headers,
-    body: body !== null ? JSON.stringify(body) : undefined,
+    body: body !== null ? (isFormData ? body : JSON.stringify(body)) : undefined,
   });
 
   const elapsedMs = Math.round(performance.now() - startedAt);
@@ -111,7 +115,7 @@ export async function apiRequest(
       status: resp.status,
       elapsedMs,
       code: resp.ok ? "OK" : json?.error?.code || `HTTP_${resp.status}`,
-      requestBody: body,
+      requestBody: isFormData ? "[FormData]" : body,
       responsePreview: json,
     });
   }

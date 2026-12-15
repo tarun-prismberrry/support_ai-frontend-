@@ -29,6 +29,10 @@ export default function AgentPortal({
     user.permissions.includes("*") || user.permissions.includes("role.manage");
   const canApproveHitl =
     user.permissions.includes("*") || user.permissions.includes("refund.approve");
+  const canWriteKb =
+    isAdmin || user.permissions.includes("kb.write");
+  const canDeleteKb =
+    isAdmin || user.permissions.includes("kb.delete");
   const [tab, setTab] = useState("inbox");
 
   // Inbox state
@@ -59,6 +63,17 @@ export default function AgentPortal({
   const [kbQuery, setKbQuery] = useState("refund");
   const [kbTier, setKbTier] = useState("");
   const [kbResults, setKbResults] = useState([]);
+  const [kbDocs, setKbDocs] = useState([]);
+  const [kbLoadingDocs, setKbLoadingDocs] = useState(false);
+  const [kbUploadFile, setKbUploadFile] = useState(null);
+  const [kbUploadTitle, setKbUploadTitle] = useState("");
+  const [kbUploadTier, setKbUploadTier] = useState("public");
+  const [kbUploadDocId, setKbUploadDocId] = useState("");
+  const [kbUploading, setKbUploading] = useState(false);
+  const [kbActiveJob, setKbActiveJob] = useState(null);
+  const [kbPollingJob, setKbPollingJob] = useState(false);
+  const [kbActionNotice, setKbActionNotice] = useState("");
+  const [kbDeletingId, setKbDeletingId] = useState("");
 
   // Admin state
   const [roles, setRoles] = useState([]);
@@ -168,6 +183,99 @@ export default function AgentPortal({
     }
   }
 
+  async function loadKbDocuments() {
+    setKbLoadingDocs(true);
+    try {
+      const docs = await apiRequest("/api/v1/kb/documents?limit=25", {
+        token,
+        onTrace,
+      });
+      setKbDocs(Array.isArray(docs) ? docs : []);
+    } catch (err) {
+      setKbDocs([]);
+      setKbActionNotice(formatUserSafeError(err));
+    } finally {
+      setKbLoadingDocs(false);
+    }
+  }
+
+  async function handleKbUpload(e) {
+    e.preventDefault();
+    if (!kbUploadFile || kbUploading) return;
+    setKbUploading(true);
+    setKbActionNotice("");
+    setError("");
+    try {
+      const formData = new FormData();
+      formData.append("file", kbUploadFile);
+      formData.append("access_level", kbUploadTier);
+      if (kbUploadTitle.trim()) formData.append("title", kbUploadTitle.trim());
+      if (kbUploadDocId.trim()) formData.append("document_id", kbUploadDocId.trim());
+
+      const job = await apiRequest("/api/v1/kb/documents/upload", {
+        method: "POST",
+        token,
+        onTrace,
+        body: formData,
+      });
+      setKbActiveJob(job);
+      setKbActionNotice(
+        `Queued ingestion job ${job.job_id} (${job.status}) for document ${job.document_id}`
+      );
+      setKbUploadFile(null);
+      setKbUploadTitle("");
+      setKbUploadDocId("");
+      const fileInput = document.getElementById("kb-pdf-file-input");
+      if (fileInput) fileInput.value = "";
+      await loadKbDocuments();
+    } catch (err) {
+      setKbActionNotice(formatUserSafeError(err));
+    } finally {
+      setKbUploading(false);
+    }
+  }
+
+  async function handlePollKbJob(jobId) {
+    if (!jobId || kbPollingJob) return;
+    setKbPollingJob(true);
+    setKbActionNotice("");
+    try {
+      const job = await apiRequest(`/api/v1/kb/jobs/${jobId}`, {
+        token,
+        onTrace,
+      });
+      setKbActiveJob(job);
+      if (["completed", "indexed", "succeeded"].includes((job.status || "").toLowerCase())) {
+        await Promise.all([loadKbDocuments(), loadKb()]);
+      }
+    } catch (err) {
+      setKbActionNotice(formatUserSafeError(err));
+    } finally {
+      setKbPollingJob(false);
+    }
+  }
+
+  async function handleDeleteKbDocument(docId) {
+    if (!docId || kbDeletingId) return;
+    setKbDeletingId(docId);
+    setKbActionNotice("");
+    try {
+      const res = await apiRequest(`/api/v1/kb/documents/${docId}`, {
+        method: "DELETE",
+        token,
+        onTrace,
+      });
+      setKbActionNotice(
+        `Deleted document ${res.document_id} (${res.chunks_deleted} chunks removed).`
+      );
+      await Promise.all([loadKbDocuments(), loadKb()]);
+    } catch (err) {
+      setKbActionNotice(formatUserSafeError(err));
+    } finally {
+      setKbDeletingId("");
+    }
+  }
+
   async function loadAdminData() {
     setError("");
     try {
@@ -191,7 +299,10 @@ export default function AgentPortal({
   useEffect(() => {
     if (tab === "inbox") loadTickets();
     if (tab === "billing") loadInvoices();
-    if (tab === "kb") loadKb();
+    if (tab === "kb") {
+      loadKb();
+      loadKbDocuments();
+    }
     if (tab === "admin") loadAdminData();
   }, [tab, statusFilter, assignmentFilter]);
 
@@ -397,17 +508,17 @@ export default function AgentPortal({
       const res =
         decision === "approved"
           ? await apiRequest(`/api/v1/invoices/${pending.invoice_id}/approve-refund`, {
-              method: "POST",
-              token,
-              onTrace,
-              body: buildApproveRefundBody(pending),
-            })
+            method: "POST",
+            token,
+            onTrace,
+            body: buildApproveRefundBody(pending),
+          })
           : await apiRequest(`/api/v1/invoices/${pending.invoice_id}/reject-refund`, {
-              method: "POST",
-              token,
-              onTrace,
-              body: buildRejectRefundBody(pending, hitlRejectReason),
-            });
+            method: "POST",
+            token,
+            onTrace,
+            body: buildRejectRefundBody(pending, hitlRejectReason),
+          });
       setBillingResult(res);
       if (onHitlResolved) onHitlResolved(key, decision);
       await loadInvoices();
@@ -632,9 +743,8 @@ export default function AgentPortal({
                   {messages.map((m) => (
                     <div
                       key={m.id}
-                      className={`bubble ${
-                        m.sender_type === "support_agent" ? "bubble-user" : "bubble-assistant"
-                      }`}
+                      className={`bubble ${m.sender_type === "support_agent" ? "bubble-user" : "bubble-assistant"
+                        }`}
                     >
                       <div className="bubble-meta">{m.sender_type}</div>
                       <div>{m.body}</div>
@@ -872,36 +982,150 @@ export default function AgentPortal({
       )}
 
       {tab === "kb" && (
-        <div className="panel">
-          <div className="panel-head">
-            <h3>Knowledge Base (RBAC Tiered Search)</h3>
-            <span className="pill">Tiers: {user.authorized_kb_tiers.join(", ")}</span>
-          </div>
-          <form onSubmit={loadKb} className="chat-composer">
-            <input
-              value={kbQuery}
-              onChange={(e) => setKbQuery(e.target.value)}
-              placeholder="Search articles..."
-            />
-            <select value={kbTier} onChange={(e) => setKbTier(e.target.value)}>
-              <option value="">All authorized tiers</option>
-              <option value="public">public</option>
-              <option value="internal_staff">internal_staff</option>
-              <option value="admin_only">admin_only</option>
-            </select>
-            <button type="submit" className="btn btn-primary">
-              Search
-            </button>
-          </form>
-          <div className="list-stack">
-            {kbResults.map((a) => (
-              <div key={a.id} className="kb-card">
-                <div className="ticket-title">
-                  {a.title} <span className="pill">{a.access_level}</span>
+        <div className="desk-two-col">
+          <div className="panel">
+            <div className="panel-head">
+              <h3>Knowledge Base (RBAC Tiered Search)</h3>
+              <span className="pill">Tiers: {user.authorized_kb_tiers.join(", ")}</span>
+            </div>
+            <form onSubmit={loadKb} className="chat-composer">
+              <input
+                value={kbQuery}
+                onChange={(e) => setKbQuery(e.target.value)}
+                placeholder="Search articles..."
+              />
+              <select value={kbTier} onChange={(e) => setKbTier(e.target.value)}>
+                <option value="">All authorized tiers</option>
+                <option value="public">public</option>
+                <option value="internal_staff">internal_staff</option>
+                <option value="admin_only">admin_only</option>
+              </select>
+              <button type="submit" className="btn btn-primary">
+                Search
+              </button>
+            </form>
+            <div className="list-stack">
+              {kbResults.map((a) => (
+                <div key={a.id} className="kb-card">
+                  <div className="ticket-title">
+                    {a.title} <span className="pill">{a.access_level}</span>
+                  </div>
+                  <p className="muted">{a.content}</p>
                 </div>
-                <p className="muted">{a.content}</p>
+              ))}
+            </div>
+          </div>
+
+          <div className="panel">
+            <div className="panel-head">
+              <h3>Documents &amp; PDF Ingestion</h3>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={loadKbDocuments}
+                disabled={kbLoadingDocs}
+              >
+                {kbLoadingDocs ? "Refreshing..." : "Refresh"}
+              </button>
+            </div>
+
+            {kbActionNotice && <div className="notice">{kbActionNotice}</div>}
+
+            {canWriteKb && (
+              <form onSubmit={handleKbUpload} className="kb-card" style={{ marginBottom: 12 }}>
+                <div className="ticket-title">Upload PDF (RAG Gateway)</div>
+                <div className="list-stack" style={{ marginTop: 8 }}>
+                  <input
+                    id="kb-pdf-file-input"
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    onChange={(e) => setKbUploadFile(e.target.files?.[0] || null)}
+                  />
+                  <input
+                    value={kbUploadTitle}
+                    onChange={(e) => setKbUploadTitle(e.target.value)}
+                    placeholder="Document title (optional)"
+                  />
+                  <select
+                    value={kbUploadTier}
+                    onChange={(e) => setKbUploadTier(e.target.value)}
+                  >
+                    <option value="public">public</option>
+                    <option value="internal_staff">internal_staff</option>
+                    <option value="admin_only">admin_only</option>
+                  </select>
+                  <input
+                    value={kbUploadDocId}
+                    onChange={(e) => setKbUploadDocId(e.target.value)}
+                    placeholder="Replace existing document_id (optional)"
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={!kbUploadFile || kbUploading}
+                  >
+                    {kbUploading ? "Uploading PDF..." : "Upload & Ingest PDF"}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {kbActiveJob && (
+              <div className="kb-card" style={{ marginBottom: 12 }}>
+                <div className="panel-head">
+                  <strong>Job: {kbActiveJob.job_id}</strong>
+                  <span className="pill">{kbActiveJob.status}</span>
+                </div>
+                <div className="muted">
+                  Doc: <code>{kbActiveJob.document_id}</code> · Chunks: {kbActiveJob.chunks_created}
+                </div>
+                {kbActiveJob.error_message && (
+                  <div className="error-banner">{kbActiveJob.error_message}</div>
+                )}
+                <div className="btn-row" style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => handlePollKbJob(kbActiveJob.job_id)}
+                    disabled={kbPollingJob}
+                  >
+                    {kbPollingJob ? "Polling..." : "Refresh Job Status"}
+                  </button>
+                </div>
               </div>
-            ))}
+            )}
+
+            <div className="list-stack">
+              {kbDocs.length === 0 ? (
+                <div className="empty-box">No KB documents found for your authorized tiers.</div>
+              ) : (
+                kbDocs.map((doc) => (
+                  <div key={doc.document_id} className="kb-card">
+                    <div className="panel-head">
+                      <span className="ticket-title">
+                        {doc.title || doc.document_id} <span className="pill">{doc.access_level}</span>
+                      </span>
+                      <span className="pill">{doc.status}</span>
+                    </div>
+                    <div className="muted">
+                      <code>{doc.document_id}</code> · {doc.chunk_count} chunk(s)
+                    </div>
+                    {canDeleteKb && (
+                      <div className="btn-row" style={{ marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => handleDeleteKbDocument(doc.document_id)}
+                          disabled={kbDeletingId === doc.document_id}
+                        >
+                          {kbDeletingId === doc.document_id ? "Deleting..." : "Delete Document"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
       )}
