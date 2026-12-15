@@ -1,7 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { apiRequest, streamChatJob } from "../lib/api";
+import {
+  apiRequest,
+  fetchChatConversations,
+  fetchConversationMessages,
+  streamChatJob,
+} from "../lib/api";
 import {
   buildApproveRefundBody,
   buildChatRequestBody,
@@ -17,7 +22,8 @@ import {
 } from "../lib/messageFormatter";
 import {
   buildChatScopeKey,
-  loadScopedConversation,
+  mapServerMessagesToUi,
+  reconcileServerConversations,
   saveScopedConversation,
   selectScopedThread,
   startNewScopedThread,
@@ -180,52 +186,179 @@ export default function ChatWidget({
   const [rejectReason, setRejectReason] = useState("Rejected by Org Admin");
   const [hitlSubmitting, setHitlSubmitting] = useState(false);
   const [savedThreads, setSavedThreads] = useState([]);
+  const [loadingConversations, setLoadingConversations] = useState(false);
+  const [loadingMessages, setLoadingMessages] = useState(false);
 
   const abortRef = useRef(null);
   const messagesListRef = useRef(null);
   const streamSessionRef = useRef(0);
+  const historyFetchGenRef = useRef(0);
   const seenSeqRef = useRef(new Set());
   const hydratedKeyRef = useRef("");
-
-  function applyLoadedState(loaded) {
-    const t = loaded?.activeThread || null;
-    setThreadId(t?.threadId || "");
-    setMessages(t?.messages || []);
-    setActiveJob(t?.activeJob || null);
-    setLastSeq(t?.lastSeq || 0);
-    setPendingHitl(t?.pendingHitl || null);
-    setSavedThreads(loaded?.threads || []);
-  }
+  const threadIdRef = useRef("");
 
   useEffect(() => {
-    if (hydratedKeyRef.current === scopeKey) return;
+    threadIdRef.current = threadId;
+  }, [threadId]);
+
+  async function loadConversationMessagesFromServer(targetThreadId, gen) {
+    if (!token || !targetThreadId) return;
+    setLoadingMessages(true);
+    try {
+      const res = await fetchConversationMessages({
+        token,
+        conversationId: targetThreadId,
+        mode,
+        limit: 100,
+        onTrace,
+      });
+      if (historyFetchGenRef.current !== gen) return;
+      setMessages(mapServerMessagesToUi(res?.messages || []));
+    } catch (err) {
+      if (historyFetchGenRef.current !== gen) return;
+      if (err?.status !== 404) {
+        setError(formatUserSafeError(err));
+      }
+    } finally {
+      if (historyFetchGenRef.current === gen) {
+        setLoadingMessages(false);
+      }
+    }
+  }
+
+  async function refreshConversationList(preferredKey = undefined) {
+    if (!token) return;
+    const storage = typeof window !== "undefined" ? window.localStorage : null;
+    try {
+      const res = await fetchChatConversations({
+        token,
+        mode,
+        limit: 25,
+        onTrace,
+      });
+      const reconciled = reconcileServerConversations(storage, scopeKey, res?.items || [], {
+        preferredKey,
+        preserveExplicitNew: preferredKey === undefined,
+      });
+      setSavedThreads(reconciled.threads || []);
+    } catch {
+      // Keep current thread list if metadata refresh fails after live turn
+    }
+  }
+
+  async function handleSelectConversation(targetThreadId) {
+    if (!token || !targetThreadId || submitting || streaming) return;
     abortRef.current?.abort();
     streamSessionRef.current += 1;
     seenSeqRef.current = new Set();
+    const gen = ++historyFetchGenRef.current;
 
     const storage = typeof window !== "undefined" ? window.localStorage : null;
-    const loaded = loadScopedConversation(storage, scopeKey);
-    hydratedKeyRef.current = scopeKey;
-    applyLoadedState(loaded);
+    const res = selectScopedThread(storage, scopeKey, targetThreadId);
+    const chosen = (res?.threads || []).find((t) => t.key === targetThreadId) || null;
 
+    setThreadId(targetThreadId);
+    setMessages([]);
+    setActiveJob(chosen?.activeJob || null);
+    setLastSeq(chosen?.lastSeq || 0);
+    setPendingHitl(chosen?.pendingHitl || null);
+    setSavedThreads(res?.threads || savedThreads);
     setLiveStep("");
     setError("");
     setStreaming(false);
     setSubmitting(false);
-  }, [scopeKey]);
+
+    await loadConversationMessagesFromServer(targetThreadId, gen);
+  }
 
   useEffect(() => {
-    if (hydratedKeyRef.current !== scopeKey) return;
+    const hydrateId = `${scopeKey}::${Boolean(token)}`;
+    if (hydratedKeyRef.current === hydrateId) return;
+    abortRef.current?.abort();
+    streamSessionRef.current += 1;
+    seenSeqRef.current = new Set();
+    const gen = ++historyFetchGenRef.current;
+
+    hydratedKeyRef.current = hydrateId;
+    setThreadId("");
+    setMessages([]);
+    setActiveJob(null);
+    setLastSeq(0);
+    setPendingHitl(null);
+    setLiveStep("");
+    setError("");
+    setStreaming(false);
+    setSubmitting(false);
+
+    if (!token) {
+      setSavedThreads([]);
+      setLoadingConversations(false);
+      setLoadingMessages(false);
+      return;
+    }
+
+    let cancelled = false;
+    async function hydrateFromBackend() {
+      const storage = typeof window !== "undefined" ? window.localStorage : null;
+      setLoadingConversations(true);
+      try {
+        const res = await fetchChatConversations({
+          token,
+          mode,
+          limit: 25,
+          onTrace,
+        });
+        if (cancelled || historyFetchGenRef.current !== gen) return;
+
+        const reconciled = reconcileServerConversations(storage, scopeKey, res?.items || [], {
+          preserveExplicitNew: true,
+        });
+        setSavedThreads(reconciled.threads || []);
+
+        const chosen = reconciled.selectedThread;
+        if (chosen?.threadId) {
+          setThreadId(chosen.threadId);
+          setActiveJob(chosen.activeJob || null);
+          setLastSeq(chosen.lastSeq || 0);
+          setPendingHitl(chosen.pendingHitl || null);
+          if (chosen.source === "server") {
+            await loadConversationMessagesFromServer(chosen.threadId, gen);
+          } else if (Array.isArray(chosen.messages) && chosen.messages.length > 0) {
+            setMessages(chosen.messages);
+          }
+        }
+      } catch (err) {
+        if (cancelled || historyFetchGenRef.current !== gen) return;
+        setError(formatUserSafeError(err));
+      } finally {
+        if (!cancelled && historyFetchGenRef.current === gen) {
+          setLoadingConversations(false);
+        }
+      }
+    }
+
+    hydrateFromBackend();
+    return () => {
+      cancelled = true;
+      if (hydratedKeyRef.current === hydrateId) {
+        hydratedKeyRef.current = "";
+      }
+    };
+  }, [scopeKey, token]);
+
+  useEffect(() => {
+    const hydrateId = `${scopeKey}::${Boolean(token)}`;
+    if (hydratedKeyRef.current !== hydrateId) return;
+    if (!threadId && !activeJob && !pendingHitl && messages.length === 0) return;
     const storage = typeof window !== "undefined" ? window.localStorage : null;
-    const updated = saveScopedConversation(storage, scopeKey, {
+    saveScopedConversation(storage, scopeKey, {
       threadId,
       messages,
       activeJob,
       lastSeq,
       pendingHitl,
     });
-    setSavedThreads(updated.threads || []);
-  }, [scopeKey, threadId, messages, activeJob, lastSeq, pendingHitl]);
+  }, [scopeKey, token, threadId, messages, activeJob, lastSeq, pendingHitl]);
 
   useEffect(() => {
     const el = messagesListRef.current;
@@ -317,6 +450,10 @@ export default function ChatWidget({
                 `${pendingHitl.invoice_id}:${pendingHitl.amount}`;
               setPendingHitl((prev) => (prev ? { ...prev, status: "completed" } : null));
               if (onHitlResolved) onHitlResolved(key, "completed");
+            }
+            const finishedThread = evt.data?.thread_id || jobMeta?.thread_id || threadIdRef.current;
+            if (finishedThread) {
+              refreshConversationList(finishedThread);
             }
           } else if (evt.event === "hitl_required") {
             reachedTerminalOrPause = true;
@@ -459,29 +596,30 @@ export default function ChatWidget({
             <select
               className="thread-select"
               aria-label="Saved conversations"
-              value={threadId || (messages.length > 0 ? "draft" : "__new__")}
-              disabled={submitting || streaming}
+              value={threadId || "__new__"}
+              disabled={submitting || streaming || loadingConversations}
               onChange={(e) => {
                 const val = e.target.value;
-                const storage = typeof window !== "undefined" ? window.localStorage : null;
                 if (val === "__new__") {
-                  const res = startNewScopedThread(storage, scopeKey);
+                  historyFetchGenRef.current += 1;
+                  const storage = typeof window !== "undefined" ? window.localStorage : null;
+                  startNewScopedThread(storage, scopeKey);
                   setThreadId("");
                   setMessages([]);
                   setActiveJob(null);
                   setLastSeq(0);
                   setPendingHitl(null);
-                  setSavedThreads(res.threads || []);
+                  setLoadingMessages(false);
+                  setError("");
                 } else {
-                  const res = selectScopedThread(storage, scopeKey, val);
-                  applyLoadedState(res);
+                  handleSelectConversation(val);
                 }
               }}
             >
-              {!threadId && messages.length === 0 && <option value="__new__">Current: New Chat</option>}
+              {!threadId && <option value="__new__">Current: New Chat</option>}
               {savedThreads.map((t) => (
                 <option key={t.key} value={t.key}>
-                  {t.title} ({t.messages?.length || 0})
+                  {t.title} ({t.messageCount ?? t.messages?.length ?? 0})
                 </option>
               ))}
             </select>
@@ -491,15 +629,16 @@ export default function ChatWidget({
               type="button"
               className="btn btn-ghost btn-sm"
               onClick={() => {
+                historyFetchGenRef.current += 1;
                 const storage = typeof window !== "undefined" ? window.localStorage : null;
-                const res = startNewScopedThread(storage, scopeKey);
+                startNewScopedThread(storage, scopeKey);
                 setThreadId("");
                 setMessages([]);
                 setActiveJob(null);
                 setLastSeq(0);
                 setPendingHitl(null);
+                setLoadingMessages(false);
                 setError("");
-                setSavedThreads(res.threads || []);
               }}
             >
               + New Chat
@@ -542,7 +681,13 @@ export default function ChatWidget({
       )}
 
       <div className="chat-messages" ref={messagesListRef}>
-        {messages.length === 0 && (
+        {(loadingConversations || loadingMessages) && messages.length === 0 && (
+          <div className="typing-status" style={{ marginBottom: 12 }}>
+            <span className="pulse-dot" />
+            <span>{loadingMessages ? "Loading conversation history..." : "Syncing saved conversations..."}</span>
+          </div>
+        )}
+        {!loadingConversations && !loadingMessages && messages.length === 0 && (
           <div className="empty-chat">
             <div className="empty-hero">
               <div className="empty-hero-top">
@@ -566,6 +711,27 @@ export default function ChatWidget({
                   : "Ask about tickets, billing, invoices, or product troubleshooting—or try a prompt below:"}
               </p>
             </div>
+            {savedThreads.length > 0 && !threadId && (
+              <div className="suggestion-list" style={{ marginBottom: 12 }}>
+                <div className="muted" style={{ fontSize: "0.85em", marginBottom: 4 }}>
+                  Synced cloud conversations ({savedThreads.length}):
+                </div>
+                {savedThreads.slice(0, 4).map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    className="chip-btn"
+                    disabled={!token || submitting || streaming}
+                    onClick={() => handleSelectConversation(t.key)}
+                  >
+                    <span>
+                      {t.title} ({t.messageCount ?? t.messages?.length ?? 0} msgs)
+                    </span>
+                    <span className="chip-arrow">→</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="suggestion-list">
               {suggestions.map((s) => (
                 <button

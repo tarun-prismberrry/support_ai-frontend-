@@ -4,6 +4,8 @@ import {
   buildChatScopeKey,
   deriveThreadTitle,
   loadScopedConversation,
+  mapServerMessagesToUi,
+  reconcileServerConversations,
   sanitizeMessagesForStorage,
   saveScopedConversation,
   selectScopedThread,
@@ -78,4 +80,78 @@ test("saveScopedConversation persists threads across reloads, switches threads, 
   const switchedBack = selectScopedThread(storage, scope, "thr-1111");
   assert.equal(switchedBack.activeThread.threadId, "thr-1111");
   assert.equal(sanitizeMessagesForStorage([{ role: "user", content: "  " }]).length, 0);
+});
+
+test("reconcileServerConversations treats RDS list as authoritative, restores active selection across remounts, and deduplicates messages", () => {
+  const storage = createMemoryStorage();
+  const scope = buildChatScopeKey({ orgId: "org-a", userId: "charlie", mode: "customer" });
+
+  // Stale localStorage conversation that does not exist on server must be evicted
+  saveScopedConversation(storage, scope, {
+    threadId: "stale-local-only",
+    messages: [{ role: "user", content: "Old stale message" }],
+  });
+
+  const serverItems = [
+    {
+      conversation_id: "thr-srv-2",
+      thread_id: "thr-srv-2",
+      mode: "customer",
+      title: "Second conversation",
+      message_count: 2,
+      last_message: "Sure thing.",
+      last_message_role: "ai",
+      created_at: "2026-12-15T09:00:00Z",
+      updated_at: "2026-12-15T10:00:00Z",
+    },
+    {
+      conversation_id: "thr-srv-1",
+      thread_id: "thr-srv-1",
+      mode: "customer",
+      title: "First conversation",
+      message_count: 2,
+      last_message: "Refund processed.",
+      last_message_role: "ai",
+      created_at: "2026-12-15T08:00:00Z",
+      updated_at: "2026-12-15T09:00:00Z",
+    },
+  ];
+
+  // Fresh browser (stale selection absent on server) -> auto-selects latest server thread & drops stale cache
+  const initial = reconcileServerConversations(storage, scope, serverItems, {
+    preserveExplicitNew: true,
+  });
+  assert.equal(initial.threads.length, 2);
+  assert.equal(initial.threads.some((t) => t.threadId === "stale-local-only"), false);
+  assert.equal(initial.selectedKey, "thr-srv-2");
+
+  // Select thr-srv-1, unmount (My Tickets), then remount -> thr-srv-1 stays restored
+  selectScopedThread(storage, scope, "thr-srv-1");
+  const remounted = reconcileServerConversations(storage, scope, serverItems, {
+    preserveExplicitNew: true,
+  });
+  assert.equal(remounted.selectedKey, "thr-srv-1");
+  assert.equal(remounted.selectedThread.title, "First conversation");
+
+  // Start explicit New Chat -> stays blank across remount until prompt sent or thread chosen
+  startNewScopedThread(storage, scope);
+  const stayedNew = reconcileServerConversations(storage, scope, serverItems, {
+    preserveExplicitNew: true,
+  });
+  assert.equal(stayedNew.selectedKey, null);
+  assert.equal(stayedNew.selectedThread, null);
+
+  // Server message mapper enforces ascending message_order and deduplicates by message_id
+  const mapped = mapServerMessagesToUi([
+    { message_id: "m2", role: "ai", content: "Second", message_order: 2, created_at: "2026-12-15T09:01:00Z" },
+    { message_id: "m1", role: "human", content: "First", message_order: 1, created_at: "2026-12-15T09:00:00Z" },
+    { message_id: "m2", role: "ai", content: "Duplicate", message_order: 2, created_at: "2026-12-15T09:01:00Z" },
+  ]);
+  assert.deepEqual(
+    mapped.map((m) => [m.id, m.role, m.content]),
+    [
+      ["m1", "user", "First"],
+      ["m2", "assistant", "Second"],
+    ]
+  );
 });

@@ -223,3 +223,41 @@ export async function streamChatJob({
     }
   }
 }
+
+export async function fetchChatConversations({
+  token,
+  mode = "",
+  limit = 25,
+  offset = 0,
+  onTrace = null,
+} = {}) {
+  const params = new URLSearchParams();
+  if (mode) params.set("mode", mode);
+  params.set("limit", String(limit));
+  params.set("offset", String(offset));
+  return apiRequest(`/api/v1/chat/conversations?${params.toString()}`, {
+    method: "GET",
+    token,
+    onTrace,
+  });
+}
+
+export async function fetchConversationMessages({
+  token,
+  conversationId,
+  mode = "",
+  limit = 100,
+  offset = 0,
+  onTrace = null,
+} = {}) {
+  const params = new URLSearchParams();
+  if (mode) params.set("mode", mode);
+  params.set("limit", String(limit));
+  params.set("offset", String(offset));
+  const safeId = encodeURIComponent(String(conversationId || "").trim());
+  return apiRequest(`/api/v1/chat/conversations/${safeId}/messages?${params.toString()}`, {
+    method: "GET",
+    token,
+    onTrace,
+  });
+}

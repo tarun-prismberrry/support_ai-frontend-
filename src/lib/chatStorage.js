@@ -109,6 +109,7 @@ export function saveScopedConversation(storage, scopeKey, snapshot) {
 
   store[scopeKey] = {
     activeKey: key,
+    explicitNew: false,
     threads: trimThreads(threadsMap),
   };
   writeStore(storage, store);
@@ -122,6 +123,7 @@ export function selectScopedThread(storage, scopeKey, targetKey) {
     return loadScopedConversation(storage, scopeKey);
   }
   bucket.activeKey = targetKey;
+  bucket.explicitNew = false;
   store[scopeKey] = bucket;
   writeStore(storage, store);
   return loadScopedConversation(storage, scopeKey);
@@ -132,11 +134,127 @@ export function startNewScopedThread(storage, scopeKey) {
   const bucket = store[scopeKey];
   if (bucket && typeof bucket === "object") {
     bucket.activeKey = null;
+    bucket.explicitNew = true;
     if (bucket.threads?.draft) {
       delete bucket.threads.draft;
     }
     store[scopeKey] = bucket;
     writeStore(storage, store);
+  } else if (scopeKey) {
+    store[scopeKey] = { activeKey: null, explicitNew: true, threads: {} };
+    writeStore(storage, store);
   }
   return loadScopedConversation(storage, scopeKey);
+}
+
+export function clearExplicitNewThreadFlag(storage, scopeKey) {
+  const store = readStore(storage);
+  const bucket = store[scopeKey];
+  if (bucket && typeof bucket === "object" && bucket.explicitNew) {
+    bucket.explicitNew = false;
+    store[scopeKey] = bucket;
+    writeStore(storage, store);
+  }
+}
+
+export function mapServerMessagesToUi(serverMessages) {
+  if (!Array.isArray(serverMessages)) return [];
+  const seenIds = new Set();
+  return [...serverMessages]
+    .filter((m) => m && typeof m.content === "string" && m.content.trim().length > 0)
+    .sort((a, b) => Number(a.message_order || 0) - Number(b.message_order || 0))
+    .filter((m) => {
+      const id = m.message_id ? String(m.message_id) : "";
+      if (!id) return true;
+      if (seenIds.has(id)) return false;
+      seenIds.add(id);
+      return true;
+    })
+    .map((m) => ({
+      id: m.message_id || null,
+      role: m.role === "human" ? "user" : m.role === "system" ? "system" : "assistant",
+      content: m.content,
+      messageOrder: Number(m.message_order || 0),
+      createdAt: m.created_at || null,
+      escalatedId: null,
+      streaming: false,
+    }));
+}
+
+export function mapServerConversationToThread(item, existingLocal = null) {
+  const threadId = String(item?.thread_id || "").trim();
+  const updatedMs = item?.updated_at ? Date.parse(item.updated_at) : NaN;
+  return {
+    key: threadId,
+    threadId,
+    conversationId: String(item?.conversation_id || threadId),
+    mode: item?.mode === "copilot" ? "copilot" : "customer",
+    title: String(item?.title || (threadId ? `Chat ${threadId.slice(0, 8)}` : "Conversation")),
+    messageCount: Number(item?.message_count || 0),
+    lastMessage: typeof item?.last_message === "string" ? item.last_message : "",
+    activeJob: existingLocal?.activeJob || null,
+    lastSeq: Number(existingLocal?.lastSeq || 0),
+    pendingHitl: existingLocal?.pendingHitl || null,
+    updatedAt: Number.isFinite(updatedMs) ? updatedMs : Date.now(),
+    source: "server",
+  };
+}
+
+export function reconcileServerConversations(storage, scopeKey, serverItems, options = {}) {
+  const store = readStore(storage);
+  const bucket =
+    store[scopeKey] && typeof store[scopeKey] === "object"
+      ? store[scopeKey]
+      : { activeKey: null, explicitNew: false, threads: {} };
+
+  const localThreads = bucket.threads && typeof bucket.threads === "object" ? bucket.threads : {};
+  const list = Array.isArray(serverItems) ? serverItems : [];
+  const serverThreads = list
+    .filter((item) => item && item.thread_id)
+    .map((item) =>
+      mapServerConversationToThread(item, localThreads[String(item.thread_id).trim()] || null)
+    );
+
+  // Preserve ONLY an active in-progress local job that has not yet been written to RDS
+  const serverThreadIds = new Set(serverThreads.map((t) => t.key));
+  const reconciledMap = {};
+  for (const t of serverThreads) {
+    reconciledMap[t.key] = {
+      ...(localThreads[t.key] || {}),
+      ...t,
+      messages: Array.isArray(localThreads[t.key]?.messages) ? localThreads[t.key].messages : [],
+    };
+  }
+  const activeKeyCandidate =
+    options.preferredKey !== undefined ? options.preferredKey : bucket.activeKey;
+  if (
+    activeKeyCandidate &&
+    !serverThreadIds.has(activeKeyCandidate) &&
+    localThreads[activeKeyCandidate]?.activeJob &&
+    activeKeyCandidate !== "draft"
+  ) {
+    reconciledMap[activeKeyCandidate] = localThreads[activeKeyCandidate];
+  }
+
+  let selectedKey = null;
+  if (options.preserveExplicitNew && bucket.explicitNew && options.preferredKey === undefined) {
+    selectedKey = null;
+  } else if (activeKeyCandidate && reconciledMap[activeKeyCandidate]) {
+    selectedKey = activeKeyCandidate;
+  } else if (!bucket.explicitNew && serverThreads.length > 0 && options.autoSelectFirst !== false) {
+    selectedKey = serverThreads[0].key;
+  }
+
+  store[scopeKey] = {
+    activeKey: selectedKey,
+    explicitNew: selectedKey ? false : Boolean(bucket.explicitNew),
+    threads: trimThreads(reconciledMap),
+  };
+  writeStore(storage, store);
+
+  const threads = Object.values(store[scopeKey].threads).sort(
+    (a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0)
+  );
+  const selectedThread = selectedKey ? store[scopeKey].threads[selectedKey] || null : null;
+  return { threads, selectedThread, selectedKey };
 }
