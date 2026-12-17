@@ -208,7 +208,18 @@ export function reconcileServerConversations(storage, scopeKey, serverItems, opt
       : { activeKey: null, explicitNew: false, threads: {} };
 
   const localThreads = bucket.threads && typeof bucket.threads === "object" ? bucket.threads : {};
-  const list = Array.isArray(serverItems) ? serverItems : [];
+  const rawList = Array.isArray(serverItems) ? serverItems : [];
+  const list =
+    options.expectedTicketId !== undefined
+      ? rawList.filter((item) => {
+          if (!item) return false;
+          const itemTicketId = item.ticket_id ? String(item.ticket_id).trim() : null;
+          if (options.expectedTicketId) {
+            return itemTicketId === String(options.expectedTicketId).trim();
+          }
+          return itemTicketId === null;
+        })
+      : rawList;
   const serverThreads = list
     .filter((item) => item && item.thread_id)
     .map((item) =>

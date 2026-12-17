@@ -210,6 +210,7 @@ export default function ChatWidget({
         token,
         conversationId: targetThreadId,
         mode,
+        ticketId: boundTicketId || "",
         limit: 100,
         onTrace,
       });
@@ -234,12 +235,16 @@ export default function ChatWidget({
       const res = await fetchChatConversations({
         token,
         mode,
+        ticketId: boundTicketId || "",
         limit: 25,
         onTrace,
       });
+      const expectedTicketId =
+        mode === "copilot" ? (boundTicketId ? String(boundTicketId).trim() : null) : undefined;
       const reconciled = reconcileServerConversations(storage, scopeKey, res?.items || [], {
         preferredKey,
         preserveExplicitNew: preferredKey === undefined,
+        expectedTicketId,
       });
       setSavedThreads(reconciled.threads || []);
     } catch {
@@ -306,13 +311,17 @@ export default function ChatWidget({
         const res = await fetchChatConversations({
           token,
           mode,
+          ticketId: boundTicketId || "",
           limit: 25,
           onTrace,
         });
         if (cancelled || historyFetchGenRef.current !== gen) return;
 
+        const expectedTicketId =
+          mode === "copilot" ? (boundTicketId ? String(boundTicketId).trim() : null) : undefined;
         const reconciled = reconcileServerConversations(storage, scopeKey, res?.items || [], {
           preserveExplicitNew: true,
+          expectedTicketId,
         });
         setSavedThreads(reconciled.threads || []);
 

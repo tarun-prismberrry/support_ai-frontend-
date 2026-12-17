@@ -227,12 +227,14 @@ export async function streamChatJob({
 export async function fetchChatConversations({
   token,
   mode = "",
+  ticketId = "",
   limit = 25,
   offset = 0,
   onTrace = null,
 } = {}) {
   const params = new URLSearchParams();
   if (mode) params.set("mode", mode);
+  if (ticketId) params.set("ticket_id", String(ticketId));
   params.set("limit", String(limit));
   params.set("offset", String(offset));
   return apiRequest(`/api/v1/chat/conversations?${params.toString()}`, {
@@ -246,12 +248,14 @@ export async function fetchConversationMessages({
   token,
   conversationId,
   mode = "",
+  ticketId = "",
   limit = 100,
   offset = 0,
   onTrace = null,
 } = {}) {
   const params = new URLSearchParams();
   if (mode) params.set("mode", mode);
+  if (ticketId) params.set("ticket_id", String(ticketId));
   params.set("limit", String(limit));
   params.set("offset", String(offset));
   const safeId = encodeURIComponent(String(conversationId || "").trim());

@@ -155,3 +155,105 @@ test("reconcileServerConversations treats RDS list as authoritative, restores ac
     ]
   );
 });
+
+test("Phase 2: copilot conversations are strictly isolated by ticket_id across Ticket A <-> Ticket B, general, and legacy threads", () => {
+  const storage = createMemoryStorage();
+  const scopeA = buildChatScopeKey({ orgId: "org-1", userId: "bob", mode: "copilot", boundTicketId: "tk-A" });
+  const scopeB = buildChatScopeKey({ orgId: "org-1", userId: "bob", mode: "copilot", boundTicketId: "tk-B" });
+  const scopeGeneral = buildChatScopeKey({ orgId: "org-1", userId: "bob", mode: "copilot", boundTicketId: "" });
+
+  const mixedServerItems = [
+    {
+      conversation_id: "copilot:thr-A",
+      thread_id: "thr-A",
+      mode: "copilot",
+      ticket_id: "tk-A",
+      title: "Ticket A summary",
+      message_count: 2,
+      last_message: "Summary A",
+      last_message_role: "ai",
+      created_at: "2026-12-17T08:00:00Z",
+      updated_at: "2026-12-17T09:00:00Z",
+    },
+    {
+      conversation_id: "copilot:thr-legacy",
+      thread_id: "thr-legacy",
+      mode: "copilot",
+      ticket_id: null,
+      title: "Legacy untagged chat",
+      message_count: 2,
+      last_message: "Legacy reply",
+      last_message_role: "ai",
+      created_at: "2026-12-16T08:00:00Z",
+      updated_at: "2026-12-17T08:30:00Z",
+    },
+  ];
+
+  // Open Ticket A -> selects thr-A only, excludes legacy untagged thread
+  const onTicketA = reconcileServerConversations(storage, scopeA, mixedServerItems, {
+    preserveExplicitNew: true,
+    expectedTicketId: "tk-A",
+  });
+  assert.equal(onTicketA.threads.length, 1);
+  assert.equal(onTicketA.selectedKey, "thr-A");
+
+  // Switch from Ticket A to Ticket B (Ticket B has no threads yet) -> must NOT select thr-A or thr-legacy
+  const onTicketB = reconcileServerConversations(storage, scopeB, mixedServerItems, {
+    preserveExplicitNew: true,
+    expectedTicketId: "tk-B",
+  });
+  assert.equal(onTicketB.threads.length, 0);
+  assert.equal(onTicketB.selectedKey, null);
+  assert.equal(onTicketB.selectedThread, null);
+
+  // New conversation started on Ticket B stays scoped to Ticket B
+  saveScopedConversation(storage, scopeB, {
+    threadId: "thr-B",
+    messages: [{ role: "user", content: "Summarize Ticket B" }],
+  });
+  const serverWithB = [
+    ...mixedServerItems,
+    {
+      conversation_id: "copilot:thr-B",
+      thread_id: "thr-B",
+      mode: "copilot",
+      ticket_id: "tk-B",
+      title: "Summarize Ticket B",
+      message_count: 1,
+      last_message: "Summarize Ticket B",
+      last_message_role: "human",
+      created_at: "2026-12-17T09:05:00Z",
+      updated_at: "2026-12-17T09:05:00Z",
+    },
+  ];
+  const onTicketBAfterCreate = reconcileServerConversations(storage, scopeB, serverWithB, {
+    preserveExplicitNew: true,
+    expectedTicketId: "tk-B",
+  });
+  assert.deepEqual(
+    onTicketBAfterCreate.threads.map((t) => t.threadId),
+    ["thr-B"]
+  );
+  assert.equal(onTicketBAfterCreate.selectedKey, "thr-B");
+
+  // Navigate back from Ticket B -> Ticket A restores thr-A
+  const backToA = reconcileServerConversations(storage, scopeA, serverWithB, {
+    preserveExplicitNew: true,
+    expectedTicketId: "tk-A",
+  });
+  assert.deepEqual(
+    backToA.threads.map((t) => t.threadId),
+    ["thr-A"]
+  );
+  assert.equal(backToA.selectedKey, "thr-A");
+
+  // General copilot excludes ticket-specific threads (thr-A, thr-B)
+  const onGeneral = reconcileServerConversations(storage, scopeGeneral, serverWithB, {
+    preserveExplicitNew: true,
+    expectedTicketId: null,
+  });
+  assert.deepEqual(
+    onGeneral.threads.map((t) => t.threadId),
+    ["thr-legacy"]
+  );
+});
