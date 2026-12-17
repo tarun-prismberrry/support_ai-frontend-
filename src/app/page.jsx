@@ -89,6 +89,7 @@ export default function HomePage() {
         onTrace: addTrace,
       });
       handlingUnauthRef.current = false;
+      setToken(activeToken);
       setUser(me);
       setAuthError("");
     } catch (err) {
@@ -111,7 +112,6 @@ export default function HomePage() {
     }
     const saved = localStorage.getItem("support_ai_token");
     if (saved) {
-      setToken(saved);
       loadMe(saved);
     } else {
       setAuthLoading(false);
@@ -130,7 +130,6 @@ export default function HomePage() {
       });
       handlingUnauthRef.current = false;
       localStorage.setItem("support_ai_token", res.access_token);
-      setToken(res.access_token);
       await loadMe(res.access_token);
     } catch (err) {
       setAuthError(formatUserSafeError(err));
@@ -241,6 +240,7 @@ export default function HomePage() {
           </section>
         ) : isCustomer ? (
           <CustomerPortal
+            key={`${user.org_id}:${user.user_id || user.id}`}
             token={token}
             user={user}
             brand={brand}
@@ -249,6 +249,7 @@ export default function HomePage() {
           />
         ) : (
           <AgentPortal
+            key={`${user.org_id}:${user.user_id || user.id}`}
             token={token}
             user={user}
             brand={brand}
@@ -264,6 +265,7 @@ export default function HomePage() {
       <TelemetryDrawer
         traces={traces}
         sseEvents={sseEvents}
+        user={user}
         onClear={() => {
           setTraces([]);
           setSseEvents([]);

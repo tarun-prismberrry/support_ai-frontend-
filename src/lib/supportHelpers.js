@@ -105,3 +105,61 @@ export function formatUserSafeError(err) {
   if (status >= 500) return `SERVICE_UNAVAILABLE (${status}): The service is temporarily unavailable.`;
   return `${code}: ${msg}`;
 }
+
+export function formatShortId(value, length = 8) {
+  if (value === null || value === undefined) return "-";
+  const str = String(value).trim();
+  if (!str) return "-";
+  return str.length <= length ? str : str.slice(0, length);
+}
+
+export function formatTimestamp(value) {
+  if (!value) return "-";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(
+    d.getUTCHours()
+  )}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
+}
+
+export function buildCustomerMap(customers) {
+  const map = {};
+  if (!Array.isArray(customers)) return map;
+  for (const c of customers) {
+    if (c && c.id) {
+      map[String(c.id)] = c;
+    }
+  }
+  return map;
+}
+
+export function resolveCustomerInfo(ticket, customerMap = {}) {
+  const customerId = ticket?.customer_id ? String(ticket.customer_id) : "";
+  const matched =
+    (customerId && customerMap && customerMap[customerId]) || null;
+  const fallbackName = ticket?.customer_name || (customerId ? `Customer ${formatShortId(customerId)}` : "Unknown customer");
+  return {
+    id: customerId,
+    name: matched?.full_name || fallbackName,
+    email: matched?.email || ticket?.customer_email || "",
+    phone: matched?.phone || "",
+    resolved: Boolean(matched || ticket?.customer_name),
+  };
+}
+
+export function buildTraceCurl(trace, apiBase = "") {
+  if (!trace || !trace.path) return "";
+  const method = String(trace.method || "GET").toUpperCase();
+  const base = String(apiBase || "").replace(/\/+$/, "");
+  const url = trace.path.startsWith("http") ? trace.path : `${base}${trace.path}`;
+  const parts = [`curl -i -X ${method} "${url}"`, `-H "Authorization: Bearer <YOUR_JWT>"`];
+  if (trace.requestBody && typeof trace.requestBody === "object") {
+    const json = JSON.stringify(trace.requestBody).replace(/'/g, "'\\''");
+    parts.push(`-H "Content-Type: application/json"`, `-d '${json}'`);
+  } else if (typeof trace.requestBody === "string" && trace.requestBody && !trace.requestBody.startsWith("[")) {
+    const escaped = trace.requestBody.replace(/'/g, "'\\''");
+    parts.push(`-d '${escaped}'`);
+  }
+  return parts.join(" \\\n  ");
+}

@@ -20,6 +20,7 @@ import {
   parseAssistantMessage,
   parseInlineSegments,
 } from "../lib/messageFormatter";
+import CopyBadge from "./CopyBadge";
 import {
   buildChatScopeKey,
   mapServerMessagesToUi,
@@ -590,6 +591,13 @@ export default function ChatWidget({
               ? "Stored in orchestrator.session_messages · Hidden from customer"
               : "Answers via RAG & MCP · Escalates to Support Ticket only if unresolved"}
           </div>
+          {(boundTicketId || threadId || activeJob?.job_id) && (
+            <div className="btn-row" style={{ marginTop: 6 }}>
+              {boundTicketId && <CopyBadge value={boundTicketId} short label="ticket_id" />}
+              {threadId && <CopyBadge value={threadId} short label="thread_id" />}
+              {activeJob?.job_id && <CopyBadge value={activeJob.job_id} short label="job_id" />}
+            </div>
+          )}
         </div>
         <div className="btn-row">
           {savedThreads.length > 0 && (

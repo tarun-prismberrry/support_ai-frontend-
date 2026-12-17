@@ -4,12 +4,16 @@ import { useEffect, useState } from "react";
 import { apiRequest } from "../lib/api";
 import {
   buildApproveRefundBody,
+  buildCustomerMap,
   buildRejectRefundBody,
+  formatTimestamp,
   formatUserSafeError,
   getAllowedTicketTransitions,
+  resolveCustomerInfo,
 } from "../lib/supportHelpers";
 import { formatStatusLabel, getStatusTone } from "../lib/messageFormatter";
 import ChatWidget from "./ChatWidget";
+import CopyBadge from "./CopyBadge";
 
 function newIdemKey() {
   return `ui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -38,6 +42,7 @@ export default function AgentPortal({
   // Inbox state
   const [tickets, setTickets] = useState([]);
   const [agents, setAgents] = useState([]);
+  const [customersById, setCustomersById] = useState({});
   const [statusFilter, setStatusFilter] = useState("");
   const [assignmentFilter, setAssignmentFilter] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -98,6 +103,18 @@ export default function AgentPortal({
     return match ? match.full_name : `${agentId.slice(0, 8)}...`;
   }
 
+  function senderLabel(msg) {
+    if (msg.sender_type === "customer") {
+      const cust = resolveCustomerInfo(selected, customersById);
+      return cust.resolved ? `${cust.name} (customer)` : "customer";
+    }
+    if (msg.sender_type === "support_agent" && msg.sender_id) {
+      const match = agents.find((a) => a.id === msg.sender_id);
+      return match ? `${match.full_name} (support_agent)` : "support_agent";
+    }
+    return msg.sender_type;
+  }
+
   async function loadAgents() {
     try {
       const list = await apiRequest("/api/v1/users/agents", { token, onTrace });
@@ -106,6 +123,15 @@ export default function AgentPortal({
       if (me) setMyAvailable(me.is_available);
     } catch {
       // Non-blocking if caller only has restricted views
+    }
+  }
+
+  async function loadCustomers() {
+    try {
+      const list = await apiRequest("/api/v1/customers?limit=50", { token, onTrace });
+      setCustomersById((prev) => ({ ...prev, ...buildCustomerMap(list) }));
+    } catch {
+      // Non-blocking if caller lacks customer CRM list permission
     }
   }
 
@@ -125,6 +151,7 @@ export default function AgentPortal({
       const [rows] = await Promise.all([
         apiRequest(`/api/v1/tickets?${params}`, { token, onTrace }),
         loadAgents(),
+        loadCustomers(),
       ]);
       setTickets(rows);
       const target = selectId || selected?.id;
@@ -140,10 +167,16 @@ export default function AgentPortal({
     setSelected(ticket);
     setError("");
     try {
-      const [msgs, nts] = await Promise.all([
+      const [msgs, nts, custDetail] = await Promise.all([
         apiRequest(`/api/v1/tickets/${ticket.id}/messages`, { token, onTrace }),
         apiRequest(`/api/v1/tickets/${ticket.id}/notes`, { token, onTrace }),
+        ticket.customer_id && !customersById[ticket.customer_id]
+          ? apiRequest(`/api/v1/customers/${ticket.customer_id}`, { token, onTrace }).catch(() => null)
+          : Promise.resolve(null),
       ]);
+      if (custDetail?.id) {
+        setCustomersById((prev) => ({ ...prev, [custDetail.id]: custDetail }));
+      }
       setMessages(msgs);
       setNotes(nts);
     } catch (err) {
@@ -154,7 +187,10 @@ export default function AgentPortal({
   async function loadInvoices() {
     setError("");
     try {
-      const rows = await apiRequest("/api/v1/invoices?limit=25", { token, onTrace });
+      const [rows] = await Promise.all([
+        apiRequest("/api/v1/invoices?limit=25", { token, onTrace }),
+        loadCustomers(),
+      ]);
       setInvoices(rows);
       if (rows.length > 0 && !invoiceId) setInvoiceId(rows[0].id);
     } catch (err) {
@@ -638,39 +674,65 @@ export default function AgentPortal({
             </div>
 
             <div className="list-stack">
-              {tickets.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`ticket-card ${selected?.id === t.id ? "selected" : ""}`}
-                  onClick={() => openTicket(t)}
-                >
-                  <div className="ticket-title">{t.title}</div>
-                  <div className="ticket-meta">
-                    <span className={`pill pill-${getStatusTone(t.status)}`}>
-                      {formatStatusLabel(t.status)}
-                    </span>
-                    <span className={`pill pill-${getStatusTone(t.priority)}`}>{t.priority}</span>
-                    <span className="pill">{agentLabel(t.assigned_agent_id)}</span>
-                    <span>{t.category}</span>
+              {tickets.length === 0 && <p className="muted">No tickets match the current filter.</p>}
+              {tickets.map((t) => {
+                const cust = resolveCustomerInfo(t, customersById);
+                return (
+                  <div
+                    key={t.id}
+                    role="button"
+                    tabIndex={0}
+                    className={`ticket-card ${selected?.id === t.id ? "selected" : ""}`}
+                    onClick={() => openTicket(t)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        openTicket(t);
+                      }
+                    }}
+                  >
+                    <div className="ticket-card-top">
+                      <CopyBadge value={t.id} short label="TKT" />
+                      <span className="ticket-ts">{formatTimestamp(t.created_at)}</span>
+                    </div>
+                    <div className="ticket-title">{t.title}</div>
+                    <div className="ticket-customer-line">
+                      <strong>{cust.name}</strong>
+                      {cust.email && <span className="muted"> · {cust.email}</span>}
+                    </div>
+                    <div className="ticket-meta">
+                      <span className={`pill pill-${getStatusTone(t.status)}`}>
+                        {formatStatusLabel(t.status)}
+                      </span>
+                      <span className={`pill pill-${getStatusTone(t.priority)}`}>{t.priority}</span>
+                      <span className="pill">{agentLabel(t.assigned_agent_id)}</span>
+                      <span>{t.category}</span>
+                      <span>{t.channel}</span>
+                    </div>
                   </div>
-                </button>
-              ))}
+                );
+              })}
             </div>
           </div>
 
           {/* Center: Ticket Thread + Private Notes */}
           <div className="panel">
-            {selected ? (
+            {selected ? (() => {
+              const selectedCustomer = resolveCustomerInfo(selected, customersById);
+              return (
               <>
                 <div className="panel-head">
                   <div>
+                    <div className="btn-row" style={{ marginBottom: 6 }}>
+                      <CopyBadge value={selected.id} label="Ticket ID" />
+                      <span className={`pill pill-${getStatusTone(selected.status)}`}>
+                        {formatStatusLabel(selected.status)}
+                      </span>
+                      <span className={`pill pill-${getStatusTone(selected.priority)}`}>
+                        {selected.priority}
+                      </span>
+                    </div>
                     <h3>{selected.title}</h3>
-                    <span className="muted">
-                      Customer: <code>{selected.customer_id.slice(0, 8)}...</code> ·{" "}
-                      <code>{selected.status}</code> · Assignee:{" "}
-                      <strong>{agentLabel(selected.assigned_agent_id)}</strong>
-                    </span>
                   </div>
                   <div className="btn-row">
                     <select
@@ -736,17 +798,85 @@ export default function AgentPortal({
                   </div>
                 </div>
 
+                <div className="dev-meta-grid">
+                  <div className="dev-meta-cell">
+                    <span className="dev-meta-label">Customer</span>
+                    <div className="dev-meta-value">
+                      <strong>{selectedCustomer.name}</strong>
+                      {selectedCustomer.email && (
+                        <span className="muted"> ({selectedCustomer.email})</span>
+                      )}
+                    </div>
+                    <CopyBadge value={selected.customer_id} label="cust_id" />
+                  </div>
+                  <div className="dev-meta-cell">
+                    <span className="dev-meta-label">Assigned Agent</span>
+                    <div className="dev-meta-value">
+                      <strong>{agentLabel(selected.assigned_agent_id)}</strong>
+                    </div>
+                    <CopyBadge value={selected.assigned_agent_id} label="agent_id" />
+                  </div>
+                  <div className="dev-meta-cell">
+                    <span className="dev-meta-label">Scope &amp; Routing</span>
+                    <div className="dev-meta-value">
+                      <code>{selected.category}</code> · <code>{selected.channel}</code>
+                      {selected.product_name ? ` · ${selected.product_name}` : ""}
+                    </div>
+                    <CopyBadge value={selected.org_id} label="org_id" />
+                  </div>
+                  <div className="dev-meta-cell">
+                    <span className="dev-meta-label">Timestamps &amp; SLA</span>
+                    <div className="dev-meta-value">
+                      <div>Created: <code>{formatTimestamp(selected.created_at)}</code></div>
+                      <div>First Resp: <code>{formatTimestamp(selected.first_response_at)}</code></div>
+                      <div>Updated: <code>{formatTimestamp(selected.updated_at)}</code></div>
+                      {selected.resolved_at && (
+                        <div>Resolved: <code>{formatTimestamp(selected.resolved_at)}</code></div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {selected.resolution && (
+                  <div className="dev-meta-cell">
+                    <span className="dev-meta-label">Resolution</span>
+                    <div className="dev-meta-value">{selected.resolution}</div>
+                  </div>
+                )}
+
+                <details className="dev-raw-details">
+                  <summary>
+                    Developer Raw Payload (Ticket + {messages.length} Messages + {notes.length} Notes)
+                  </summary>
+                  <pre className="code-block">
+                    {JSON.stringify(
+                      { ticket: selected, customer: selectedCustomer, messages, notes },
+                      null,
+                      2
+                    )}
+                  </pre>
+                </details>
+
                 <p className="ticket-desc">{selected.description}</p>
 
-                <h4>Customer-Visible Thread (ticket_messages)</h4>
+                <h4>Customer-Visible Thread (ticket_messages · {messages.length})</h4>
                 <div className="thread-box">
+                  {messages.length === 0 && (
+                    <p className="muted">No messages in ticket_messages yet.</p>
+                  )}
                   {messages.map((m) => (
                     <div
                       key={m.id}
                       className={`bubble ${m.sender_type === "support_agent" ? "bubble-user" : "bubble-assistant"
                         }`}
                     >
-                      <div className="bubble-meta">{m.sender_type}</div>
+                      <div className="bubble-meta">
+                        <span>{senderLabel(m)}</span>
+                        <span>
+                          {m.sender_id ? `${m.sender_id.slice(0, 8)} · ` : ""}
+                          {formatTimestamp(m.created_at)}
+                        </span>
+                      </div>
                       <div>{m.body}</div>
                     </div>
                   ))}
@@ -768,11 +898,15 @@ export default function AgentPortal({
                 </form>
 
                 <div className="notes-box">
-                  <h4>Internal Staff Notes (ticket_notes · Hidden from Customer)</h4>
+                  <h4>Internal Staff Notes (ticket_notes · {notes.length} · Hidden from Customer)</h4>
                   <div className="notes-list">
+                    {notes.length === 0 && <p className="muted">No internal notes yet.</p>}
                     {notes.map((n) => (
                       <div key={n.id} className="note-item">
-                        {n.note}
+                        <div className="muted" style={{ fontSize: "0.75rem", marginBottom: 2 }}>
+                          author: <code>{n.author_id}</code> · {formatTimestamp(n.created_at)}
+                        </div>
+                        <div>{n.note}</div>
                       </div>
                     ))}
                   </div>
@@ -792,7 +926,8 @@ export default function AgentPortal({
                   </form>
                 </div>
               </>
-            ) : (
+              );
+            })() : (
               <p className="muted">Select a ticket from the queue.</p>
             )}
           </div>
@@ -830,14 +965,30 @@ export default function AgentPortal({
             <div className="list-stack">
               {invoices.map((inv) => {
                 const rem = (Number(inv.amount) - Number(inv.refunded_amount)).toFixed(2);
+                const invCust = resolveCustomerInfo(inv, customersById);
                 return (
-                  <button
+                  <div
                     key={inv.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     className={`ticket-card ${invoiceId === inv.id ? "selected" : ""}`}
                     onClick={() => setInvoiceId(inv.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setInvoiceId(inv.id);
+                      }
+                    }}
                   >
+                    <div className="ticket-card-top">
+                      <CopyBadge value={inv.id} short label="INV" />
+                      <span className="ticket-ts">{formatTimestamp(inv.created_at)}</span>
+                    </div>
                     <div className="ticket-title">{inv.product_name}</div>
+                    <div className="ticket-customer-line">
+                      <strong>{invCust.name}</strong>
+                      {invCust.email && <span className="muted"> · {invCust.email}</span>}
+                    </div>
                     <div className="ticket-meta">
                       <span className={`pill pill-${getStatusTone(inv.status)}`}>
                         {formatStatusLabel(inv.status)}
@@ -845,7 +996,7 @@ export default function AgentPortal({
                       <span>Total: ${inv.amount}</span>
                       <span>Remaining: ${rem}</span>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -1203,6 +1354,10 @@ export default function AgentPortal({
                     {u.full_name} ({u.email}){" "}
                     <span className="pill">{u.is_active ? "active" : "disabled"}</span>
                   </div>
+                  <div className="btn-row" style={{ marginTop: 4 }}>
+                    <CopyBadge value={u.id} label="user_id" />
+                    {u.customer_id && <CopyBadge value={u.customer_id} label="customer_id" />}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1220,7 +1375,13 @@ export default function AgentPortal({
                 <div key={log.id} className="kb-card">
                   <div className="ticket-title">
                     <span className="pill pill-blue">{log.action}</span>{" "}
-                    <code>{log.resource_type}</code>
+                    <code>{log.resource_type}</code>{" "}
+                    <span className="ticket-ts">{formatTimestamp(log.created_at)}</span>
+                  </div>
+                  <div className="btn-row" style={{ margin: "4px 0" }}>
+                    <CopyBadge value={log.id} short label="audit" />
+                    {log.actor_id && <CopyBadge value={log.actor_id} short label="actor" />}
+                    {log.resource_id && <CopyBadge value={log.resource_id} short label="resource" />}
                   </div>
                   <pre className="code-block">{JSON.stringify(log.details, null, 2)}</pre>
                 </div>

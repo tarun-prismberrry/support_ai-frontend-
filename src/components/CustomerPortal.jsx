@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { apiRequest } from "../lib/api";
-import { formatUserSafeError } from "../lib/supportHelpers";
+import { formatTimestamp, formatUserSafeError } from "../lib/supportHelpers";
 import { formatStatusLabel, getStatusTone } from "../lib/messageFormatter";
 import ChatWidget from "./ChatWidget";
+import CopyBadge from "./CopyBadge";
 
 export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent }) {
   const [tab, setTab] = useState("chat");
@@ -287,13 +288,25 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
               </button>
             </div>
             <div className="list-stack">
+              {tickets.length === 0 && <p className="muted">No support tickets yet.</p>}
               {tickets.map((t) => (
-                <button
+                <div
                   key={t.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   className={`ticket-card ${selectedTicket?.id === t.id ? "selected" : ""}`}
                   onClick={() => openTicket(t)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      openTicket(t);
+                    }
+                  }}
                 >
+                  <div className="ticket-card-top">
+                    <CopyBadge value={t.id} short label="TKT" />
+                    <span className="ticket-ts">{formatTimestamp(t.created_at)}</span>
+                  </div>
                   <div className="ticket-title">{t.title}</div>
                   <div className="ticket-meta">
                     <span className={`pill pill-${getStatusTone(t.status)}`}>
@@ -301,8 +314,9 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
                     </span>
                     <span className={`pill pill-${getStatusTone(t.priority)}`}>{t.priority}</span>
                     <span>{t.category}</span>
+                    <span>{t.channel}</span>
                   </div>
-                </button>
+                </div>
               ))}
             </div>
 
@@ -340,13 +354,16 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
               <>
                 <div className="panel-head">
                   <div>
-                    <h3>{selectedTicket.title}</h3>
-                    <span className="muted">
+                    <div className="btn-row" style={{ marginBottom: 6 }}>
+                      <CopyBadge value={selectedTicket.id} label="Ticket ID" />
                       <span className={`pill pill-${getStatusTone(selectedTicket.status)}`}>
                         {formatStatusLabel(selectedTicket.status)}
-                      </span>{" "}
-                      · ID: <code>{selectedTicket.id}</code>
-                    </span>
+                      </span>
+                      <span className={`pill pill-${getStatusTone(selectedTicket.priority)}`}>
+                        {selectedTicket.priority}
+                      </span>
+                    </div>
+                    <h3>{selectedTicket.title}</h3>
                   </div>
                   <div className="btn-row">
                     {selectedTicket.status === "resolved" && (
@@ -368,9 +385,51 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
                   </div>
                 </div>
 
+                <div className="dev-meta-grid">
+                  <div className="dev-meta-cell">
+                    <span className="dev-meta-label">Requester</span>
+                    <div className="dev-meta-value">
+                      <strong>{user.full_name}</strong> ({user.email})
+                    </div>
+                    <CopyBadge value={selectedTicket.customer_id} label="customer_id" />
+                  </div>
+                  <div className="dev-meta-cell">
+                    <span className="dev-meta-label">Routing &amp; Context</span>
+                    <div className="dev-meta-value">
+                      <code>{selectedTicket.category}</code> · <code>{selectedTicket.channel}</code>
+                      {selectedTicket.product_name ? ` · ${selectedTicket.product_name}` : ""}
+                    </div>
+                    <CopyBadge value={selectedTicket.assigned_agent_id} label="assigned_agent_id" />
+                  </div>
+                  <div className="dev-meta-cell">
+                    <span className="dev-meta-label">Timestamps</span>
+                    <div className="dev-meta-value">
+                      <div>Created: <code>{formatTimestamp(selectedTicket.created_at)}</code></div>
+                      <div>First Resp: <code>{formatTimestamp(selectedTicket.first_response_at)}</code></div>
+                      <div>Updated: <code>{formatTimestamp(selectedTicket.updated_at)}</code></div>
+                    </div>
+                  </div>
+                </div>
+
+                {selectedTicket.resolution && (
+                  <div className="dev-meta-cell">
+                    <span className="dev-meta-label">Resolution</span>
+                    <div className="dev-meta-value">{selectedTicket.resolution}</div>
+                  </div>
+                )}
+
+                <details className="dev-raw-details">
+                  <summary>
+                    Developer Raw Payload (Ticket + {ticketMessages.length} Messages)
+                  </summary>
+                  <pre className="code-block">
+                    {JSON.stringify({ ticket: selectedTicket, messages: ticketMessages }, null, 2)}
+                  </pre>
+                </details>
+
                 <p className="ticket-desc">{selectedTicket.description}</p>
 
-                <h4>Conversation with Support (ticket_messages)</h4>
+                <h4>Conversation with Support (ticket_messages · {ticketMessages.length})</h4>
                 <div className="thread-box">
                   {ticketMessages.length === 0 && (
                     <p className="muted">No messages on this ticket yet.</p>
@@ -382,7 +441,10 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
                         m.sender_type === "customer" ? "bubble-user" : "bubble-assistant"
                       }`}
                     >
-                      <div className="bubble-meta">{m.sender_type}</div>
+                      <div className="bubble-meta">
+                        <span>{m.sender_type}</span>
+                        <span>{formatTimestamp(m.created_at)}</span>
+                      </div>
                       <div>{m.body}</div>
                     </div>
                   ))}
@@ -437,7 +499,7 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
                     <td>${inv.amount}</td>
                     <td>${inv.refunded_amount}</td>
                     <td>
-                      <code>{inv.id}</code>
+                      <CopyBadge value={inv.id} />
                     </td>
                   </tr>
                 ))}

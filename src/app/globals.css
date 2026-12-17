@@ -968,3 +968,160 @@ code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.82em;
 }
+
+.copy-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 2px 6px;
+  max-width: 100%;
+  font-size: 0.74rem;
+  color: #0f172a;
+}
+
+.telemetry-drawer .copy-badge {
+  background: #1e293b;
+  border-color: #475569;
+  color: #e2e8f0;
+}
+
+.copy-badge-label {
+  color: #64748b;
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 0.66rem;
+}
+
+.telemetry-drawer .copy-badge-label {
+  color: #94a3b8;
+}
+
+.copy-badge-code {
+  word-break: break-all;
+}
+
+.copy-badge-btn {
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #334155;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.copy-badge-btn:hover {
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+
+.copy-badge-btn.copied {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #166534;
+}
+
+.dev-id-empty {
+  font-size: 0.76rem;
+  color: #64748b;
+}
+
+.ticket-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.ticket-ts {
+  font-size: 0.72rem;
+  color: #64748b;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.ticket-customer-line {
+  font-size: 0.8rem;
+  color: #334155;
+  margin-bottom: 5px;
+}
+
+.dev-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 10px;
+}
+
+.dev-meta-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dev-meta-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
+.dev-meta-value {
+  font-size: 0.82rem;
+  color: #0f172a;
+  word-break: break-word;
+}
+
+.dev-raw-details {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: #f8fafc;
+}
+
+.dev-raw-details summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #334155;
+}
+
+.telemetry-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.telemetry-filter-input {
+  background: #1e293b;
+  color: #e2e8f0;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+}
+
+.sse-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.session-debug-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

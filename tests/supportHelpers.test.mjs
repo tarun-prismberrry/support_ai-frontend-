@@ -4,10 +4,15 @@ import { ApiError, apiRequest, setUnauthorizedHandler } from "../src/lib/api.js"
 import {
   buildApproveRefundBody,
   buildChatRequestBody,
+  buildCustomerMap,
   buildRejectRefundBody,
+  buildTraceCurl,
+  formatShortId,
+  formatTimestamp,
   formatUserSafeError,
   getAllowedTicketTransitions,
   parseHitlRequiredEvent,
+  resolveCustomerInfo,
 } from "../src/lib/supportHelpers.js";
 
 test("buildChatRequestBody sends explicit customer and copilot modes with thread/ticket IDs", () => {
@@ -143,4 +148,41 @@ test("apiRequest triggers unauthorized handler on 401 but NOT on 403", async () 
     globalThis.fetch = origFetch;
     setUnauthorizedHandler(null);
   }
+});
+
+test("customer lookup helpers and ID/timestamp/curl formatting work reliably", () => {
+  assert.equal(formatShortId("4a9c2f10-1111-2222-3333-444444444444"), "4a9c2f10");
+  assert.equal(formatShortId(""), "-");
+  assert.equal(formatTimestamp(null), "-");
+  assert.equal(formatTimestamp("2026-12-17T08:15:30Z"), "2026-12-17 08:15:30 UTC");
+
+  const map = buildCustomerMap([
+    { id: "cust-1", full_name: "Charlie Customer", email: "charlie@example.com", phone: "555-0100" },
+  ]);
+  assert.deepEqual(
+    resolveCustomerInfo({ customer_id: "cust-1" }, map),
+    {
+      id: "cust-1",
+      name: "Charlie Customer",
+      email: "charlie@example.com",
+      phone: "555-0100",
+      resolved: true,
+    }
+  );
+  assert.equal(
+    resolveCustomerInfo({ customer_id: "cccccccc-2222-3333-4444-555555555555" }, map).name,
+    "Customer cccccccc"
+  );
+
+  const curl = buildTraceCurl(
+    {
+      method: "POST",
+      path: "/api/v1/tickets/123/messages",
+      requestBody: { body: "Hello 'world'" },
+    },
+    "http://localhost:8000"
+  );
+  assert.match(curl, /curl -i -X POST "http:\/\/localhost:8000\/api\/v1\/tickets\/123\/messages"/);
+  assert.match(curl, /Authorization: Bearer <YOUR_JWT>/);
+  assert.match(curl, /-d '/);
 });
