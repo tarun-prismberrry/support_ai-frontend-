@@ -67,7 +67,13 @@ export default function AgentPortal({
   // KB state
   const [kbQuery, setKbQuery] = useState("refund");
   const [kbTier, setKbTier] = useState("");
+  const [kbLimit, setKbLimit] = useState(5);
+  const [kbSiblingWindow, setKbSiblingWindow] = useState(0);
   const [kbResults, setKbResults] = useState([]);
+  const [kbSearching, setKbSearching] = useState(false);
+  const [kbSearchStats, setKbSearchStats] = useState(null);
+  const [kbRagHealth, setKbRagHealth] = useState(null);
+  const [kbTestingHealth, setKbTestingHealth] = useState(false);
   const [kbDocs, setKbDocs] = useState([]);
   const [kbLoadingDocs, setKbLoadingDocs] = useState(false);
   const [kbUploadFile, setKbUploadFile] = useState(null);
@@ -198,24 +204,73 @@ export default function AgentPortal({
     }
   }
 
-  async function loadKb(e) {
+  async function checkKbServiceHealth() {
+    setKbTestingHealth(true);
+    try {
+      const health = await apiRequest("/api/v1/kb/rag-health", {
+        token,
+        onTrace,
+      });
+      setKbRagHealth(health);
+    } catch (err) {
+      setKbRagHealth({
+        configured: false,
+        mode: "local_db",
+        healthy: false,
+        status: "unavailable",
+        latency_ms: null,
+        detail: formatUserSafeError(err),
+      });
+    } finally {
+      setKbTestingHealth(false);
+    }
+  }
+
+  async function loadKb(e, overrides = null) {
     if (e) e.preventDefault();
+    const effectiveQuery =
+      overrides && overrides.query !== undefined ? overrides.query : kbQuery;
+    const effectiveTier =
+      overrides && overrides.tier !== undefined ? overrides.tier : kbTier;
+    const effectiveLimit =
+      overrides && overrides.limit !== undefined ? overrides.limit : kbLimit;
+    const effectiveSiblingWindow =
+      overrides && overrides.siblingWindow !== undefined
+        ? overrides.siblingWindow
+        : kbSiblingWindow;
+
+    setKbSearching(true);
     setError("");
+    const startedAt = performance.now();
     try {
       const res = await apiRequest("/api/v1/kb/search", {
         method: "POST",
         token,
         onTrace,
         body: {
-          query: kbQuery.trim() || null,
-          access_level: kbTier || null,
-          limit: 10,
+          query: effectiveQuery.trim() || null,
+          access_level: effectiveTier || null,
+          limit: Number(effectiveLimit) || 5,
+          sibling_window: Number(effectiveSiblingWindow) || 0,
         },
       });
-      setKbResults(res.results || []);
+      const items = res.results || [];
+      const elapsedMs = Math.round(performance.now() - startedAt);
+      const siblingCount = items.filter((item) => item.is_sibling).length;
+      setKbResults(items);
+      setKbSearchStats({
+        elapsedMs,
+        total: items.length,
+        primaryCount: items.length - siblingCount,
+        siblingCount,
+        tier: effectiveTier || "all authorized",
+      });
     } catch (err) {
       setKbResults([]);
+      setKbSearchStats(null);
       setError(`${err.code} (${err.status}): ${err.message}`);
+    } finally {
+      setKbSearching(false);
     }
   }
 
@@ -336,11 +391,22 @@ export default function AgentPortal({
     if (tab === "inbox") loadTickets();
     if (tab === "billing") loadInvoices();
     if (tab === "kb") {
+      checkKbServiceHealth();
       loadKb();
       loadKbDocuments();
     }
     if (tab === "admin") loadAdminData();
   }, [tab, statusFilter, assignmentFilter]);
+
+  useEffect(() => {
+    if (tab !== "kb" || !kbActiveJob?.job_id) return;
+    const jobStatus = (kbActiveJob.status || "").toLowerCase();
+    if (!["queued", "processing"].includes(jobStatus)) return;
+    const timer = setTimeout(() => {
+      handlePollKbJob(kbActiveJob.job_id);
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [tab, kbActiveJob]);
 
   async function handleAssignAgent(nextAgentId) {
     if (!selected || submittingAssign) return;
@@ -1136,34 +1202,145 @@ export default function AgentPortal({
         <div className="desk-two-col">
           <div className="panel">
             <div className="panel-head">
-              <h3>Knowledge Base (RBAC Tiered Search)</h3>
+              <h3>Knowledge Base &amp; RAG Service Tester</h3>
               <span className="pill">Tiers: {user.authorized_kb_tiers.join(", ")}</span>
             </div>
-            <form onSubmit={loadKb} className="chat-composer">
-              <input
-                value={kbQuery}
-                onChange={(e) => setKbQuery(e.target.value)}
-                placeholder="Search articles..."
-              />
-              <select value={kbTier} onChange={(e) => setKbTier(e.target.value)}>
-                <option value="">All authorized tiers</option>
-                <option value="public">public</option>
-                <option value="internal_staff">internal_staff</option>
-                <option value="admin_only">admin_only</option>
-              </select>
-              <button type="submit" className="btn btn-primary">
-                Search
-              </button>
-            </form>
-            <div className="list-stack">
-              {kbResults.map((a) => (
-                <div key={a.id} className="kb-card">
-                  <div className="ticket-title">
-                    {a.title} <span className="pill">{a.access_level}</span>
-                  </div>
-                  <p className="muted">{a.content}</p>
+
+            <div className="kb-card" style={{ marginBottom: 12 }}>
+              <div className="panel-head">
+                <div className="btn-row">
+                  <strong>KB / RAG Service Status</strong>
+                  {kbRagHealth && (
+                    <span
+                      className={`pill ${
+                        kbRagHealth.healthy
+                          ? kbRagHealth.mode === "external_rag"
+                            ? "pill-green"
+                            : "pill-blue"
+                          : "pill-amber"
+                      }`}
+                    >
+                      {kbRagHealth.mode === "external_rag"
+                        ? `external rag (${kbRagHealth.status})`
+                        : "local db fallback"}
+                    </span>
+                  )}
+                  {typeof kbRagHealth?.latency_ms === "number" && (
+                    <span className="pill">{kbRagHealth.latency_ms} ms</span>
+                  )}
                 </div>
-              ))}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={checkKbServiceHealth}
+                  disabled={kbTestingHealth}
+                >
+                  {kbTestingHealth ? "Checking..." : "Test RAG Health"}
+                </button>
+              </div>
+              <div className="muted" style={{ marginTop: 4, fontSize: "0.84rem" }}>
+                {kbRagHealth?.detail || "Click 'Test RAG Health' to verify external rag-builder readiness."}
+              </div>
+            </div>
+
+            <form onSubmit={loadKb} className="stack-form" style={{ marginBottom: 12 }}>
+              <div className="chat-composer">
+                <input
+                  value={kbQuery}
+                  onChange={(e) => setKbQuery(e.target.value)}
+                  placeholder="Enter natural-language retrieval query..."
+                />
+                <button type="submit" className="btn btn-primary" disabled={kbSearching}>
+                  {kbSearching ? "Testing..." : "Run Retrieval Test"}
+                </button>
+              </div>
+              <div className="btn-row">
+                <select value={kbTier} onChange={(e) => setKbTier(e.target.value)}>
+                  <option value="">All authorized tiers</option>
+                  <option value="public">public</option>
+                  <option value="internal_staff">internal_staff</option>
+                  <option value="admin_only">admin_only (RBAC test)</option>
+                </select>
+                <select
+                  value={kbLimit}
+                  onChange={(e) => setKbLimit(Number(e.target.value))}
+                  title="Max primary hits"
+                >
+                  <option value={3}>limit: 3</option>
+                  <option value={5}>limit: 5</option>
+                  <option value={10}>limit: 10</option>
+                  <option value={20}>limit: 20</option>
+                </select>
+                <select
+                  value={kbSiblingWindow}
+                  onChange={(e) => setKbSiblingWindow(Number(e.target.value))}
+                  title="Adjacent chunk expansion window"
+                >
+                  <option value={0}>siblings: 0</option>
+                  <option value={1}>siblings: ±1</option>
+                  <option value={2}>siblings: ±2</option>
+                  <option value={3}>siblings: ±3</option>
+                </select>
+              </div>
+              <div className="btn-row" style={{ flexWrap: "wrap" }}>
+                {[
+                  { label: "Refund Policy", query: "refund policy", tier: "" },
+                  { label: "SSO / Security", query: "SSO security authentication", tier: "" },
+                  { label: "Escalation Rules", query: "escalation SLA", tier: "internal_staff" },
+                  { label: "Admin DR (RBAC)", query: "disaster recovery", tier: "admin_only" },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      setKbQuery(preset.query);
+                      setKbTier(preset.tier);
+                      loadKb(null, { query: preset.query, tier: preset.tier });
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </form>
+
+            {kbSearchStats && (
+              <div className="notice" style={{ marginBottom: 10 }}>
+                Returned <strong>{kbSearchStats.total}</strong> chunk(s) (
+                {kbSearchStats.primaryCount} primary, {kbSearchStats.siblingCount} sibling) in{" "}
+                <strong>{kbSearchStats.elapsedMs} ms</strong> · filter: {kbSearchStats.tier}
+              </div>
+            )}
+
+            <div className="list-stack">
+              {kbResults.length === 0 ? (
+                <div className="empty-box">
+                  No matching chunks returned. Try another query or upload a document.
+                </div>
+              ) : (
+                kbResults.map((a) => (
+                  <div key={a.id} className="kb-card">
+                    <div className="panel-head">
+                      <span className="ticket-title">
+                        {a.title} <span className="pill">{a.access_level}</span>
+                      </span>
+                      <div className="btn-row">
+                        {a.is_sibling && <span className="pill pill-purple">sibling context</span>}
+                        {typeof a.similarity_score === "number" && (
+                          <span className="pill pill-blue">
+                            score: {a.similarity_score.toFixed(3)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="muted" style={{ fontSize: "0.78rem", marginBottom: 6 }}>
+                      doc: <code>{a.document_id}</code> · chunk #{a.chunk_index}
+                    </div>
+                    <p className="muted">{a.content}</p>
+                  </div>
+                ))
+              )}
             </div>
           </div>
 
@@ -1261,8 +1438,20 @@ export default function AgentPortal({
                     <div className="muted">
                       <code>{doc.document_id}</code> · {doc.chunk_count} chunk(s)
                     </div>
-                    {canDeleteKb && (
-                      <div className="btn-row" style={{ marginTop: 8 }}>
+                    <div className="btn-row" style={{ marginTop: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          const testQuery = (doc.title || doc.document_id || "").trim();
+                          setKbQuery(testQuery);
+                          setKbTier("");
+                          loadKb(null, { query: testQuery, tier: "" });
+                        }}
+                      >
+                        Test Retrieval
+                      </button>
+                      {canDeleteKb && (
                         <button
                           type="button"
                           className="btn btn-sm"
@@ -1271,8 +1460,8 @@ export default function AgentPortal({
                         >
                           {kbDeletingId === doc.document_id ? "Deleting..." : "Delete Document"}
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 ))
               )}
