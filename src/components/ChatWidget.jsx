@@ -511,7 +511,22 @@ export default function ChatWidget({
             setLiveStep("");
             const errCode = evt.data?.code || "INTERNAL_ERROR";
             const errMsg = evt.data?.message || "The requested operation could not be completed.";
-            setError(formatUserSafeError({ status: errCode === "CONFLICT" ? 409 : errCode === "FORBIDDEN" ? 403 : errCode === "NOT_FOUND" ? 404 : errCode === "TASK_TIMEOUT" ? 504 : 400, code: errCode, message: errMsg }));
+            const statusMap = {
+              CONFLICT: 409,
+              FORBIDDEN: 403,
+              NOT_FOUND: 404,
+              RATE_LIMITED: 429,
+              TASK_TIMEOUT: 504,
+              UNKNOWN_EXECUTION_STATE: 504,
+              SERVICE_UNAVAILABLE: 503,
+            };
+            setError(
+              formatUserSafeError({
+                status: statusMap[errCode] || 400,
+                code: errCode,
+                message: errMsg,
+              })
+            );
           }
         },
       });
