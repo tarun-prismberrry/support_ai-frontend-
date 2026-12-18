@@ -5,12 +5,16 @@ import {
   buildApproveRefundBody,
   buildChatRequestBody,
   buildCustomerMap,
+  buildOrgDomainConfigUpdateBody,
   buildRejectRefundBody,
   buildTraceCurl,
+  formatCsvList,
   formatShortId,
   formatTimestamp,
   formatUserSafeError,
   getAllowedTicketTransitions,
+  hasOrgSettingsWritePermission,
+  parseCsvList,
   parseHitlRequiredEvent,
   resolveCustomerInfo,
 } from "../src/lib/supportHelpers.js";
@@ -185,4 +189,39 @@ test("customer lookup helpers and ID/timestamp/curl formatting work reliably", (
   assert.match(curl, /curl -i -X POST "http:\/\/localhost:8000\/api\/v1\/tickets\/123\/messages"/);
   assert.match(curl, /Authorization: Bearer <YOUR_JWT>/);
   assert.match(curl, /-d '/);
+});
+
+test("OrgDomainConfig helpers parse CSV lists, check org.settings:write, and normalize update body", () => {
+  assert.equal(hasOrgSettingsWritePermission({ permissions: ["*"] }), true);
+  assert.equal(hasOrgSettingsWritePermission({ permissions: ["org.settings:write"] }), true);
+  assert.equal(hasOrgSettingsWritePermission({ permissions: ["ticket.read:org"] }), false);
+
+  assert.deepEqual(parseCsvList("API Gateway Pro, API gateway pro, Database Cluster, "), [
+    "API Gateway Pro",
+    "Database Cluster",
+  ]);
+  assert.equal(formatCsvList(["REST API", "JWT SSO"]), "REST API, JWT SSO");
+
+  assert.deepEqual(
+    buildOrgDomainConfigUpdateBody({
+      business_domain: "  b2b_saas_customer_support  ",
+      organization_description: "  SaaS support & billing  ",
+      supported_products_text: "Enterprise Cloud Suite, API Gateway Pro",
+      supported_services_text: "Billing, Support",
+      allowed_support_topics_text: "tickets, refunds",
+      supported_integrations_text: "REST API, Webhooks",
+      customer_refusal_message: "   ",
+      staff_refusal_message: "Staff support tasks only.",
+    }),
+    {
+      business_domain: "b2b_saas_customer_support",
+      organization_description: "SaaS support & billing",
+      supported_products: ["Enterprise Cloud Suite", "API Gateway Pro"],
+      supported_services: ["Billing", "Support"],
+      allowed_support_topics: ["tickets", "refunds"],
+      supported_integrations: ["REST API", "Webhooks"],
+      customer_refusal_message: null,
+      staff_refusal_message: "Staff support tasks only.",
+    }
+  );
 });

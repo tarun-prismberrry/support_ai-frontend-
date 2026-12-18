@@ -217,3 +217,50 @@ export function buildTraceCurl(trace, apiBase = "") {
   }
   return parts.join(" \\\n  ");
 }
+
+export function hasOrgSettingsWritePermission(user) {
+  const perms = Array.isArray(user?.permissions) ? user.permissions : [];
+  return perms.includes("*") || perms.includes("org.settings:write");
+}
+
+export function parseCsvList(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item || "").trim()).filter(Boolean);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const part of String(value || "").split(",")) {
+    const trimmed = part.trim();
+    if (trimmed && !seen.has(trimmed.toLowerCase())) {
+      seen.add(trimmed.toLowerCase());
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+export function formatCsvList(items) {
+  if (!Array.isArray(items)) return "";
+  return items.map((item) => String(item || "").trim()).filter(Boolean).join(", ");
+}
+
+export function buildOrgDomainConfigUpdateBody(form) {
+  const businessDomain = String(form?.business_domain || "").trim();
+  const orgDesc = String(form?.organization_description || "").trim();
+  const customerRefusal = String(form?.customer_refusal_message || "").trim();
+  const staffRefusal = String(form?.staff_refusal_message || "").trim();
+  return {
+    business_domain: businessDomain || "customer_support",
+    organization_description: orgDesc,
+    supported_products: parseCsvList(form?.supported_products_text ?? form?.supported_products ?? ""),
+    supported_services: parseCsvList(form?.supported_services_text ?? form?.supported_services ?? ""),
+    allowed_support_topics: parseCsvList(
+      form?.allowed_support_topics_text ?? form?.allowed_support_topics ?? ""
+    ),
+    supported_integrations: parseCsvList(
+      form?.supported_integrations_text ?? form?.supported_integrations ?? ""
+    ),
+    customer_refusal_message: customerRefusal || null,
+    staff_refusal_message: staffRefusal || null,
+  };
+}

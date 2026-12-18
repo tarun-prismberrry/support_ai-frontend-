@@ -5,10 +5,13 @@ import { apiRequest } from "../lib/api";
 import {
   buildApproveRefundBody,
   buildCustomerMap,
+  buildOrgDomainConfigUpdateBody,
   buildRejectRefundBody,
+  formatCsvList,
   formatTimestamp,
   formatUserSafeError,
   getAllowedTicketTransitions,
+  hasOrgSettingsWritePermission,
   resolveCustomerInfo,
 } from "../lib/supportHelpers";
 import { formatStatusLabel, getStatusTone } from "../lib/messageFormatter";
@@ -31,6 +34,8 @@ export default function AgentPortal({
 }) {
   const isAdmin =
     user.permissions.includes("*") || user.permissions.includes("role.manage");
+  const canManageOrgSettings =
+    isAdmin || hasOrgSettingsWritePermission(user);
   const canApproveHitl =
     user.permissions.includes("*") || user.permissions.includes("refund.approve");
   const canWriteKb =
@@ -87,6 +92,9 @@ export default function AgentPortal({
   const [auditLogs, setAuditLogs] = useState([]);
   const [routingSettings, setRoutingSettings] = useState(null);
   const [savingRouting, setSavingRouting] = useState(false);
+  const [domainForm, setDomainForm] = useState(null);
+  const [savingDomain, setSavingDomain] = useState(false);
+  const [domainNotice, setDomainNotice] = useState("");
   const [error, setError] = useState("");
   const [submittingStatus, setSubmittingStatus] = useState(false);
   const [submittingReply, setSubmittingReply] = useState(false);
@@ -312,21 +320,41 @@ export default function AgentPortal({
     }
   }
 
+  function toDomainForm(cfg) {
+    return {
+      business_domain: cfg?.business_domain || "customer_support",
+      organization_description: cfg?.organization_description || "",
+      supported_products_text: formatCsvList(cfg?.supported_products || []),
+      supported_services_text: formatCsvList(cfg?.supported_services || []),
+      allowed_support_topics_text: formatCsvList(cfg?.allowed_support_topics || []),
+      supported_integrations_text: formatCsvList(cfg?.supported_integrations || []),
+      customer_refusal_message: cfg?.customer_refusal_message || "",
+      staff_refusal_message: cfg?.staff_refusal_message || "",
+    };
+  }
+
   async function loadAdminData() {
     setError("");
+    setDomainNotice("");
     try {
-      const [r, p, u, a, rs] = await Promise.all([
-        apiRequest("/api/v1/roles", { token, onTrace }),
-        apiRequest("/api/v1/permissions", { token, onTrace }),
-        apiRequest("/api/v1/users?limit=25", { token, onTrace }),
-        apiRequest("/api/v1/audit-logs?limit=20", { token, onTrace }),
-        apiRequest("/api/v1/orgs/routing-settings", { token, onTrace }),
+      const [r, p, u, a, rs, dc] = await Promise.all([
+        isAdmin ? apiRequest("/api/v1/roles", { token, onTrace }) : Promise.resolve([]),
+        isAdmin ? apiRequest("/api/v1/permissions", { token, onTrace }) : Promise.resolve([]),
+        isAdmin ? apiRequest("/api/v1/users?limit=25", { token, onTrace }) : Promise.resolve([]),
+        isAdmin ? apiRequest("/api/v1/audit-logs?limit=20", { token, onTrace }) : Promise.resolve([]),
+        canManageOrgSettings
+          ? apiRequest("/api/v1/orgs/routing-settings", { token, onTrace })
+          : Promise.resolve(null),
+        canManageOrgSettings
+          ? apiRequest("/api/v1/orgs/domain-config", { token, onTrace })
+          : Promise.resolve(null),
       ]);
       setRoles(r);
       setPermissions(p);
       setUsers(u);
       setAuditLogs(a);
       setRoutingSettings(rs);
+      setDomainForm(dc ? toDomainForm(dc) : null);
     } catch (err) {
       setError(`${err.code} (${err.status}): ${err.message}`);
     }
@@ -443,6 +471,28 @@ export default function AgentPortal({
       setError(formatUserSafeError(err));
     } finally {
       setSavingRouting(false);
+    }
+  }
+
+  async function handleSaveDomainConfig(e) {
+    e.preventDefault();
+    if (!domainForm || savingDomain) return;
+    setSavingDomain(true);
+    setError("");
+    setDomainNotice("");
+    try {
+      const updated = await apiRequest("/api/v1/orgs/domain-config", {
+        method: "PUT",
+        token,
+        onTrace,
+        body: buildOrgDomainConfigUpdateBody(domainForm),
+      });
+      setDomainForm(toDomainForm(updated));
+      setDomainNotice("AI domain guardrail settings saved for this organization.");
+    } catch (err) {
+      setError(formatUserSafeError(err));
+    } finally {
+      setSavingDomain(false);
     }
   }
 
@@ -600,7 +650,9 @@ export default function AgentPortal({
             ["inbox", "Support Desk Inbox"],
             ["billing", "Invoices & HITL Refunds"],
             ["kb", "Knowledge Base"],
-            ...(isAdmin ? [["admin", "Admin: Roles, Users & Audit"]] : []),
+            ...(canManageOrgSettings
+              ? [["admin", isAdmin ? "Admin: Org Settings, Roles & Audit" : "Admin: Org Settings"]]
+              : []),
           ].map(([key, label]) => (
             <button
               key={key}
@@ -1281,7 +1333,7 @@ export default function AgentPortal({
         </div>
       )}
 
-      {tab === "admin" && isAdmin && (
+      {tab === "admin" && canManageOrgSettings && (
         <div className="desk-two-col">
           <div className="panel">
             <h3>Ticket Auto-Routing Settings</h3>
@@ -1332,7 +1384,107 @@ export default function AgentPortal({
               <p className="muted">Loading routing settings...</p>
             )}
 
-            <h3>Dynamic Roles ({roles.length}) & Permissions ({permissions.length})</h3>
+            <h3>AI Domain Restriction Settings (org.settings:write)</h3>
+            {domainForm ? (
+              <form onSubmit={handleSaveDomainConfig} className="kb-card list-stack" style={{ marginBottom: 14 }}>
+                <label className="list-stack" style={{ gap: 4 }}>
+                  <span className="muted">Business Domain</span>
+                  <input
+                    value={domainForm.business_domain}
+                    onChange={(e) =>
+                      setDomainForm({ ...domainForm, business_domain: e.target.value })
+                    }
+                    placeholder="e.g. b2b_saas_customer_support"
+                    required
+                  />
+                </label>
+                <label className="list-stack" style={{ gap: 4 }}>
+                  <span className="muted">Organization Description</span>
+                  <textarea
+                    rows={2}
+                    value={domainForm.organization_description}
+                    onChange={(e) =>
+                      setDomainForm({ ...domainForm, organization_description: e.target.value })
+                    }
+                    placeholder="Describe products, services, and support scope for this tenant"
+                  />
+                </label>
+                <label className="list-stack" style={{ gap: 4 }}>
+                  <span className="muted">Supported Products (comma-separated)</span>
+                  <input
+                    value={domainForm.supported_products_text}
+                    onChange={(e) =>
+                      setDomainForm({ ...domainForm, supported_products_text: e.target.value })
+                    }
+                    placeholder="Enterprise Cloud Suite, API Gateway Pro, Database Cluster"
+                  />
+                </label>
+                <label className="list-stack" style={{ gap: 4 }}>
+                  <span className="muted">Supported Services (comma-separated)</span>
+                  <input
+                    value={domainForm.supported_services_text}
+                    onChange={(e) =>
+                      setDomainForm({ ...domainForm, supported_services_text: e.target.value })
+                    }
+                    placeholder="Customer Support, Billing & Refund Operations"
+                  />
+                </label>
+                <label className="list-stack" style={{ gap: 4 }}>
+                  <span className="muted">Allowed Support Topics (comma-separated)</span>
+                  <input
+                    value={domainForm.allowed_support_topics_text}
+                    onChange={(e) =>
+                      setDomainForm({ ...domainForm, allowed_support_topics_text: e.target.value })
+                    }
+                    placeholder="billing, refunds, tickets, API Gateway 502 errors, SSO"
+                  />
+                </label>
+                <label className="list-stack" style={{ gap: 4 }}>
+                  <span className="muted">Supported Integrations (comma-separated)</span>
+                  <input
+                    value={domainForm.supported_integrations_text}
+                    onChange={(e) =>
+                      setDomainForm({ ...domainForm, supported_integrations_text: e.target.value })
+                    }
+                    placeholder="REST API, JWT SSO, OAuth2, Webhooks, Python SDK"
+                  />
+                </label>
+                <label className="list-stack" style={{ gap: 4 }}>
+                  <span className="muted">Custom Customer Refusal Message (optional)</span>
+                  <textarea
+                    rows={2}
+                    value={domainForm.customer_refusal_message}
+                    onChange={(e) =>
+                      setDomainForm({ ...domainForm, customer_refusal_message: e.target.value })
+                    }
+                    placeholder="Leave blank for default customer support refusal message"
+                  />
+                </label>
+                <label className="list-stack" style={{ gap: 4 }}>
+                  <span className="muted">Custom Staff Refusal Message (optional)</span>
+                  <textarea
+                    rows={2}
+                    value={domainForm.staff_refusal_message}
+                    onChange={(e) =>
+                      setDomainForm({ ...domainForm, staff_refusal_message: e.target.value })
+                    }
+                    placeholder="Leave blank for default staff Copilot refusal message"
+                  />
+                </label>
+                <div className="btn-row">
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={savingDomain}>
+                    {savingDomain ? "Saving..." : "Save Domain Settings"}
+                  </button>
+                  {domainNotice && <span className="pill">{domainNotice}</span>}
+                </div>
+              </form>
+            ) : (
+              <p className="muted">Loading domain settings...</p>
+            )}
+
+            {isAdmin && (
+              <>
+                <h3>Dynamic Roles ({roles.length}) & Permissions ({permissions.length})</h3>
             <div className="list-stack">
               {roles.map((r) => (
                 <div key={r.id} className="kb-card">
@@ -1361,8 +1513,11 @@ export default function AgentPortal({
                 </div>
               ))}
             </div>
+              </>
+            )}
           </div>
 
+          {isAdmin && (
           <div className="panel">
             <div className="panel-head">
               <h3>Immutable Audit Logs ({auditLogs.length})</h3>
@@ -1388,6 +1543,7 @@ export default function AgentPortal({
               ))}
             </div>
           </div>
+          )}
         </div>
       )}
     </div>
