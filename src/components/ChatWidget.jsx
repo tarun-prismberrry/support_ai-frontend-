@@ -13,8 +13,10 @@ import {
   buildRejectRefundBody,
   formatUserSafeError,
   parseHitlRequiredEvent,
+  redactSecretsInText,
 } from "../lib/supportHelpers";
 import {
+  extractValidatedCustomerDraft,
   formatStatusLabel,
   getStatusTone,
   parseAssistantMessage,
@@ -96,6 +98,13 @@ function AssistantMessageContent({ content, onOpenTicket }) {
       )}
 
       {parsed.blocks.map((block, idx) => {
+        if (block.type === "heading") {
+          return (
+            <h4 key={idx} className="ai-section-heading">
+              <InlineFormatted text={block.text} />
+            </h4>
+          );
+        }
         if (block.type === "code") {
           return (
             <pre key={idx} className="code-block">
@@ -439,18 +448,33 @@ export default function ChatWidget({
             reachedTerminalOrPause = true;
             setLiveStep("");
             const finalText = evt.data?.reply || assistantBuffer || "(Completed)";
+            const createdTicketId = evt.data?.created_ticket_id || null;
             const escalatedId = evt.data?.escalated_ticket_id || null;
+            const ticketAction = evt.data?.ticket_action || (createdTicketId ? "created" : escalatedId ? "escalated" : null);
+            const actionTicketId = createdTicketId || escalatedId;
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role === "assistant" && last.streaming) {
                 return [
                   ...prev.slice(0, -1),
-                  { role: "assistant", content: finalText, escalatedId, streaming: false },
+                  {
+                    role: "assistant",
+                    content: finalText,
+                    escalatedId: actionTicketId,
+                    ticketAction,
+                    streaming: false,
+                  },
                 ];
               }
               return [
                 ...prev,
-                { role: "assistant", content: finalText, escalatedId, streaming: false },
+                {
+                  role: "assistant",
+                  content: finalText,
+                  escalatedId: actionTicketId,
+                  ticketAction,
+                  streaming: false,
+                },
               ];
             });
             if (pendingHitl) {
@@ -485,7 +509,9 @@ export default function ChatWidget({
           } else if (evt.event === "error") {
             reachedTerminalOrPause = true;
             setLiveStep("");
-            setError(`${evt.data?.code || "INTERNAL_ERROR"}: ${evt.data?.message || "Failed"}`);
+            const errCode = evt.data?.code || "INTERNAL_ERROR";
+            const errMsg = evt.data?.message || "The requested operation could not be completed.";
+            setError(formatUserSafeError({ status: errCode === "CONFLICT" ? 409 : errCode === "FORBIDDEN" ? 403 : errCode === "NOT_FOUND" ? 404 : errCode === "TASK_TIMEOUT" ? 504 : 400, code: errCode, message: errMsg }));
           }
         },
       });
@@ -515,16 +541,17 @@ export default function ChatWidget({
   }
 
   async function sendPrompt(text) {
-    const prompt = text.trim();
-    if (!prompt || !token || submitting || streaming) return;
+    const rawPrompt = text.trim();
+    if (!rawPrompt || !token || submitting || streaming) return;
+    const safePrompt = redactSecretsInText(rawPrompt);
     setError("");
     setSubmitting(true);
     setMessage("");
-    setMessages((prev) => [...prev, { role: "user", content: prompt }]);
+    setMessages((prev) => [...prev, { role: "user", content: safePrompt }]);
 
     try {
       const body = buildChatRequestBody({
-        message: prompt,
+        message: safePrompt,
         mode,
         threadId,
         boundTicketId,
@@ -543,7 +570,7 @@ export default function ChatWidget({
       setSubmitting(false);
       await startStream(job, 0, 0);
     } catch (err) {
-      setMessage(prompt);
+      setMessage(safePrompt);
       setMessages((prev) => prev.slice(0, -1));
       setError(formatUserSafeError(err));
       setSubmitting(false);
@@ -766,7 +793,12 @@ export default function ChatWidget({
           </div>
         )}
 
-        {messages.map((m, idx) => (
+        {messages.map((m, idx) => {
+          const copilotParsed =
+            mode === "copilot" && m.role === "assistant" && !m.streaming
+              ? extractValidatedCustomerDraft(m.content)
+              : null;
+          return (
           <div key={idx} className={`bubble bubble-${m.role}`}>
             <div className="bubble-meta">
               <span className="bubble-sender">
@@ -775,14 +807,43 @@ export default function ChatWidget({
                   : m.role === "system"
                     ? "System · HITL"
                     : mode === "copilot"
-                      ? "Copilot AI"
+                      ? "Copilot AI (Private)"
                       : `${brandName} AI`}
               </span>
               {m.streaming && <span className="pill pill-blue">Live</span>}
             </div>
             <div className="bubble-text">
               {m.role === "assistant" ? (
-                <AssistantMessageContent content={m.content} onOpenTicket={onOpenTicket} />
+                copilotParsed && copilotParsed.hasSections ? (
+                  <div className="copilot-sections">
+                    {copilotParsed.privateSummary && (
+                      <div className="copilot-panel copilot-private">
+                        <div className="copilot-panel-head">
+                          <span className="pill pill-amber">Private Internal Analysis</span>
+                          <span className="muted">Hidden from customer</span>
+                        </div>
+                        <AssistantMessageContent
+                          content={copilotParsed.privateSummary}
+                          onOpenTicket={onOpenTicket}
+                        />
+                      </div>
+                    )}
+                    {copilotParsed.customerDraft && (
+                      <div className="copilot-panel copilot-draft">
+                        <div className="copilot-panel-head">
+                          <span className="pill pill-green">Suggested Customer Reply</span>
+                          <span className="muted">Review before sending</span>
+                        </div>
+                        <AssistantMessageContent
+                          content={copilotParsed.customerDraft}
+                          onOpenTicket={onOpenTicket}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <AssistantMessageContent content={m.content} onOpenTicket={onOpenTicket} />
+                )
               ) : (
                 m.content
               )}
@@ -794,21 +855,28 @@ export default function ChatWidget({
                 style={{ marginTop: 10 }}
                 onClick={() => onOpenTicket(m.escalatedId)}
               >
-                Ticket Escalated ({m.escalatedId.slice(0, 8)}...) → Open Ticket
+                {m.ticketAction === "created" ? "Ticket Created" : "Ticket Escalated"} (
+                {m.escalatedId.slice(0, 8)}...) → Open Ticket
               </button>
             )}
-            {mode === "copilot" && m.role === "assistant" && !m.streaming && onUseDraft && (
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                style={{ marginTop: 10 }}
-                onClick={() => onUseDraft(parseAssistantMessage(m.content).plainText || m.content)}
-              >
-                Copy Draft to Customer Reply
-              </button>
-            )}
+            {mode === "copilot" &&
+              m.role === "assistant" &&
+              !m.streaming &&
+              onUseDraft &&
+              copilotParsed?.hasValidatedDraft &&
+              copilotParsed?.draftText && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ marginTop: 10 }}
+                  onClick={() => onUseDraft(copilotParsed.draftText)}
+                >
+                  Copy Draft to Customer Reply
+                </button>
+              )}
           </div>
-        ))}
+          );
+        })}
 
         {(submitting || streaming) && (
           <div className="typing-status">

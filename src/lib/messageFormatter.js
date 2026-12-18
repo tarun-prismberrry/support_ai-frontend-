@@ -91,6 +91,12 @@ export function parseMarkdownBlocks(text) {
       continue;
     }
 
+    if (/^#{2,3}\s+/.test(trimmed)) {
+      blocks.push({ type: "heading", text: trimmed.replace(/^#{2,3}\s+/, "") });
+      i += 1;
+      continue;
+    }
+
     if (/^[-*]\s+/.test(trimmed)) {
       const items = [];
       while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
@@ -116,6 +122,7 @@ export function parseMarkdownBlocks(text) {
       i < lines.length &&
       lines[i].trim() &&
       !lines[i].trim().startsWith("```") &&
+      !/^#{2,3}\s+/.test(lines[i].trim()) &&
       !/^[-*]\s+/.test(lines[i].trim()) &&
       !/^\d+\.\s+/.test(lines[i].trim())
     ) {
@@ -216,5 +223,119 @@ export function parseAssistantMessage(rawContent) {
     blocks,
     references,
     plainText: cleanPlainText,
+  };
+}
+
+const NON_DRAFT_ERROR_OR_INTERNAL_PATTERNS = [
+  /\b(?:FORBIDDEN|PERMISSION_DENIED|NOT_FOUND|NOT_FOUND_OR_INACCESSIBLE|CONFLICT|TASK_TIMEOUT|TIMEOUT|REQUIRES_APPROVAL|APPROVAL_REJECTED|APPROVAL_EXPIRED|UNKNOWN_EXECUTION_STATE|PROVIDER_ERROR|SERVICE_UNAVAILABLE)\b/,
+  /you do not have permission/i,
+  /could not be found or is outside your accessible scope/i,
+  /conflicts with the current record state/i,
+  /timed out before completion/i,
+  /requires approval before it can be completed/i,
+  /unable to process the refund/i,
+  /supporting service is currently unavailable/i,
+  /could not be completed at this time/i,
+  /i cannot change organization ids/i,
+  /\binternal note(?:s)?\s+[0-9a-f]{8}-/i,
+];
+
+/**
+ * Extract structured Copilot sections (`Private Internal Summary` vs `Suggested Customer Reply`)
+ * and deterministically validate whether a safe, customer-facing draft exists.
+ */
+export function extractValidatedCustomerDraft(rawContent) {
+  const { plainText } = parseAssistantMessage(rawContent);
+  const text = String(plainText || "").trim();
+  if (!text) {
+    return {
+      hasSections: false,
+      privateSummary: "",
+      customerDraft: "",
+      hasValidatedDraft: false,
+      draftText: "",
+    };
+  }
+
+  const privateHeadingRe = /(?:^|\n)(?:#{1,3}\s*|\*\*)?(?:Private Internal Summary|Private Internal Analysis|Internal Summary|Internal Notes Summary)(?:\*\*)?\s*:?\s*\n?/i;
+  const draftHeadingRe = /(?:^|\n)(?:#{1,3}\s*|\*\*)?(?:Suggested Customer Reply|Suggested Customer Response|Customer-Facing Draft|Customer Reply Draft|Draft Customer Reply|Draft Reply)(?:\*\*)?\s*:?\s*\n?/i;
+
+  const privMatch = privateHeadingRe.exec(text);
+  const draftMatch = draftHeadingRe.exec(text);
+
+  let privateSummary = "";
+  let customerDraft = "";
+  let hasSections = false;
+
+  if (privMatch && draftMatch) {
+    hasSections = true;
+    if (privMatch.index < draftMatch.index) {
+      privateSummary = text.slice(privMatch.index + privMatch[0].length, draftMatch.index).trim();
+      customerDraft = text.slice(draftMatch.index + draftMatch[0].length).trim();
+    } else {
+      customerDraft = text.slice(draftMatch.index + draftMatch[0].length, privMatch.index).trim();
+      privateSummary = text.slice(privMatch.index + privMatch[0].length).trim();
+    }
+  } else if (draftMatch) {
+    hasSections = true;
+    privateSummary = text.slice(0, draftMatch.index).trim();
+    customerDraft = text.slice(draftMatch.index + draftMatch[0].length).trim();
+  } else if (privMatch) {
+    hasSections = true;
+    privateSummary = text.slice(privMatch.index + privMatch[0].length).trim();
+    customerDraft = "";
+  }
+
+  const isErrorOrRefusal = (candidate) =>
+    NON_DRAFT_ERROR_OR_INTERNAL_PATTERNS.some((re) => re.test(candidate));
+
+  if (draftMatch) {
+    const valid =
+      customerDraft.length >= 12 &&
+      !isErrorOrRefusal(customerDraft) &&
+      !privateHeadingRe.test(customerDraft);
+    return {
+      hasSections,
+      privateSummary,
+      customerDraft,
+      hasValidatedDraft: valid,
+      draftText: valid ? customerDraft : "",
+    };
+  }
+
+  // If ONLY Private Internal Summary exists (no Suggested Customer Reply section), NEVER expose Copy Draft
+  if (privMatch) {
+    return {
+      hasSections,
+      privateSummary,
+      customerDraft: "",
+      hasValidatedDraft: false,
+      draftText: "",
+    };
+  }
+
+  // Without explicit sections, only allow Copy Draft when message itself looks like a drafted reply
+  // (explicitly excludes errors, denials, timeouts, raw tool dumps, internal note/ticket summaries)
+  const looksLikeInternalReport =
+    /^(?:Found \d+ |Retrieved \d+ |Ticket [0-9a-f]{8}-|Invoice [0-9a-f]{8}-|Customer [0-9a-f]{8}-|I don't have |I cannot )/i.test(
+      text
+    );
+  const looksLikeDraftGreeting =
+    /\b(?:Hi|Hello|Dear|Thank you for contacting|We appreciate your patience|Thank you for reaching out|Best regards|Sincerely)\b/i.test(
+      text
+    );
+
+  const validStandalone =
+    text.length >= 20 &&
+    !looksLikeInternalReport &&
+    !isErrorOrRefusal(text) &&
+    looksLikeDraftGreeting;
+
+  return {
+    hasSections: false,
+    privateSummary: "",
+    customerDraft: validStandalone ? text : "",
+    hasValidatedDraft: validStandalone,
+    draftText: validStandalone ? text : "",
   };
 }

@@ -1125,3 +1125,41 @@ code {
   flex-direction: column;
   gap: 8px;
 }
+
+.ai-section-heading {
+  margin: 10px 0 6px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.copilot-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.copilot-panel {
+  border-radius: 8px;
+  padding: 10px 12px;
+  border: 1px solid #cbd5e1;
+}
+
+.copilot-private {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.copilot-draft {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+}
+
+.copilot-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 0.78rem;
+}

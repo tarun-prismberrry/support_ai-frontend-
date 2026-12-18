@@ -21,12 +21,21 @@ export default function HomePage() {
   const [pendingHitls, setPendingHitls] = useState([]);
   const handlingUnauthRef = useRef(false);
 
+  const hitlStorageKey = useCallback((me) => {
+    if (!me?.org_id) return "";
+    const uid = me.user_id || me.id || "";
+    return uid ? `support_ai_pending_hitls:${me.org_id}:${uid}` : "";
+  }, []);
+
   const handleUnauthorized = useCallback(() => {
     if (handlingUnauthRef.current) return;
     handlingUnauthRef.current = true;
     localStorage.removeItem("support_ai_token");
     setToken("");
     setUser(null);
+    setPendingHitls([]);
+    setTraces([]);
+    setSseEvents([]);
     setAuthError("UNAUTHORIZED (401): Session expired or invalid. Please sign in again.");
   }, []);
 
@@ -36,34 +45,48 @@ export default function HomePage() {
   }, [handleUnauthorized]);
 
   const handleHitlRequired = useCallback((pending) => {
-    if (!pending?.invoice_id) return;
+    if (!pending?.invoice_id || !user?.org_id) return;
+    const scopedPending = {
+      ...pending,
+      org_id: user.org_id,
+      user_id: user.user_id || user.id || null,
+    };
+    const storageKey = hitlStorageKey(user);
     setPendingHitls((prev) => {
-      const key = pending.execution_id || pending.job_id || `${pending.invoice_id}:${pending.amount}`;
-      const next = [pending, ...prev.filter((p) => (p.execution_id || p.job_id || `${p.invoice_id}:${p.amount}`) !== key)];
-      try {
-        localStorage.setItem("support_ai_pending_hitls", JSON.stringify(next.slice(0, 20)));
-      } catch {
-        // ignore storage quota errors
+      const key = scopedPending.execution_id || scopedPending.job_id || `${scopedPending.invoice_id}:${scopedPending.amount}`;
+      const next = [
+        scopedPending,
+        ...prev.filter((p) => (p.execution_id || p.job_id || `${p.invoice_id}:${p.amount}`) !== key),
+      ].slice(0, 20);
+      if (storageKey) {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
       }
-      return next.slice(0, 20);
+      return next;
     });
-  }, []);
+  }, [hitlStorageKey, user]);
 
   const handleHitlResolved = useCallback((resolvedKey, finalStatus = "resolved") => {
+    const storageKey = hitlStorageKey(user);
     setPendingHitls((prev) => {
       const next = prev.map((p) =>
         (p.execution_id || p.job_id || `${p.invoice_id}:${p.amount}`) === resolvedKey
           ? { ...p, status: finalStatus }
           : p
       );
-      try {
-        localStorage.setItem("support_ai_pending_hitls", JSON.stringify(next));
-      } catch {
-        // ignore
+      if (storageKey) {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
       }
       return next;
     });
-  }, []);
+  }, [hitlStorageKey, user]);
 
   const addTrace = useCallback((entry) => {
     setTraces((prev) => [entry, ...prev].slice(0, 60));
@@ -92,9 +115,25 @@ export default function HomePage() {
       setToken(activeToken);
       setUser(me);
       setAuthError("");
+      const storageKey = hitlStorageKey(me);
+      if (storageKey) {
+        try {
+          const savedHitls = JSON.parse(localStorage.getItem(storageKey) || "[]");
+          setPendingHitls(
+            Array.isArray(savedHitls)
+              ? savedHitls.filter((h) => !h.org_id || h.org_id === me.org_id)
+              : []
+          );
+        } catch {
+          setPendingHitls([]);
+        }
+      } else {
+        setPendingHitls([]);
+      }
     } catch (err) {
       setUser(null);
       setToken("");
+      setPendingHitls([]);
       localStorage.removeItem("support_ai_token");
       setAuthError(formatUserSafeError(err));
     } finally {
@@ -105,8 +144,8 @@ export default function HomePage() {
   useEffect(() => {
     checkHealth();
     try {
-      const savedHitls = JSON.parse(localStorage.getItem("support_ai_pending_hitls") || "[]");
-      if (Array.isArray(savedHitls)) setPendingHitls(savedHitls);
+      // Remove legacy global unscoped key so tenant data cannot leak across persona switches
+      localStorage.removeItem("support_ai_pending_hitls");
     } catch {
       // ignore
     }
@@ -122,6 +161,9 @@ export default function HomePage() {
     if (submittingAuth) return;
     setSubmittingAuth(true);
     setAuthError("");
+    setPendingHitls([]);
+    setTraces([]);
+    setSseEvents([]);
     try {
       const res = await apiRequest("/api/v1/auth/login", {
         method: "POST",
@@ -142,6 +184,9 @@ export default function HomePage() {
     localStorage.removeItem("support_ai_token");
     setToken("");
     setUser(null);
+    setPendingHitls([]);
+    setTraces([]);
+    setSseEvents([]);
   }
 
   const brand = getBrandForOrg(user?.org_id);

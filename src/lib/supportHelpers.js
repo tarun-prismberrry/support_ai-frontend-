@@ -91,18 +91,72 @@ export function buildRejectRefundBody(pending, reasonInput = "") {
   return body;
 }
 
+export function redactSecretsInText(text) {
+  if (!text) return "";
+  let cleaned = String(text);
+  cleaned = cleaned.replace(
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gi,
+    "[REDACTED]"
+  );
+  cleaned = cleaned.replace(
+    /\b(?:postgres(?:ql)?(?:\+asyncpg|\+psycopg)?|mysql|redis|mongodb(?:\+srv)?|amqp):\/\/[^:/\s]+:[^@\s]+@[^\s]+/gi,
+    "[REDACTED]"
+  );
+  cleaned = cleaned.replace(
+    /\b(authorization\s*[:=]\s*(?:bearer\s+)?)([A-Za-z0-9._~+/=-]{6,})/gi,
+    (m, p1, val) => (val.toLowerCase() === "bearer" ? m : `${p1}[REDACTED]`)
+  );
+  cleaned = cleaned.replace(
+    /\bbearer\s+([A-Za-z0-9._~+/=-]{6,})/gi,
+    (m, tok) => (["<token>", "token", "your_token", "redacted"].includes(tok.toLowerCase()) ? m : "Bearer [REDACTED]")
+  );
+  cleaned = cleaned.replace(/\beyJ[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{2,}\b/g, "[REDACTED]");
+  cleaned = cleaned.replace(
+    /\b(?:sk_(?:live|test)_[A-Za-z0-9]{10,}|pk_(?:live|test)_[A-Za-z0-9]{10,}|gsk_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
+    "[REDACTED]"
+  );
+  cleaned = cleaned.replace(
+    /(\b(?:my\s+)?(?:bearer\s+token|access[\s_-]?token|refresh[\s_-]?token|auth(?:orization)?[\s_-]?token|api[\s_-]?key|secret[\s_-]?(?:key|token)|client[\s_-]?secret|private[\s_-]?key|password|passwd|pwd|jwt|token)\b(?:\s*(?:is|equals|=|:)\s*|\s+[:=]\s*))("[^"]*"|'[^']*'|\[[^\]]+\]|[^\s,;.!?]+)/gi,
+    (m, prefix, val) => {
+      const stripped = val.replace(/^["']|["']$/g, "").toLowerCase();
+      if (["token", "access_token", "your_token", "redacted", "[redacted]", "expired", "missing", "invalid"].includes(stripped)) {
+        return m;
+      }
+      return `${prefix}[REDACTED]`;
+    }
+  );
+  return cleaned;
+}
+
 export function formatUserSafeError(err) {
   if (!err) return "An unexpected error occurred.";
   const status = err.status;
   const code = err.code || (status ? `HTTP_${status}` : "ERR");
-  const msg = String(err.message || "Request failed").replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, "[REDACTED]");
-  if (status === 401) return "UNAUTHORIZED (401): Your session has expired. Please sign in again.";
-  if (status === 403) return `FORBIDDEN (403): ${msg}`;
-  if (status === 404) return `NOT_FOUND (404): ${msg}`;
-  if (status === 409) return `CONFLICT (409): ${msg}`;
-  if (status === 422 || status === 400) return `${code} (${status}): ${msg}`;
-  if (status === 429) return "RATE_LIMITED (429): Too many requests. Please wait a moment and try again.";
-  if (status >= 500) return `SERVICE_UNAVAILABLE (${status}): The service is temporarily unavailable.`;
+  const msg = redactSecretsInText(err.message || "Request failed");
+  if (status === 401 || code === "UNAUTHORIZED") {
+    return "UNAUTHORIZED (401): Your session has expired. Please sign in again.";
+  }
+  if (status === 403 || code === "FORBIDDEN") {
+    return `FORBIDDEN (403): ${msg}`;
+  }
+  if (status === 404 || code === "NOT_FOUND") {
+    return "NOT_FOUND (404): I couldn't find an accessible record matching your request.";
+  }
+  if (status === 409 || code === "CONFLICT") {
+    return `CONFLICT (409): ${msg} (Resolve any pending approval or refresh the record before retrying.)`;
+  }
+  if (status === 422 || status === 400) {
+    return `${code} (${status}): ${msg}`;
+  }
+  if (status === 429 || code === "RATE_LIMITED") {
+    return "RATE_LIMITED (429): Too many requests. Please wait a moment and try again.";
+  }
+  if (status === 504 || code === "TASK_TIMEOUT" || code === "UNKNOWN_EXECUTION_STATE") {
+    return `${code} (${status || 504}): The operation timed out before confirmation. Please verify status before retrying.`;
+  }
+  if (status >= 500) {
+    return `SERVICE_UNAVAILABLE (${status}): The service is temporarily unavailable. Please try again shortly.`;
+  }
   return `${code}: ${msg}`;
 }
 
