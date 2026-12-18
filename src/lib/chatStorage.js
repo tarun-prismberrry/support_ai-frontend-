@@ -24,6 +24,8 @@ export function sanitizeMessagesForStorage(messages) {
       role: m.role === "user" ? "user" : m.role === "system" ? "system" : "assistant",
       content: m.content,
       escalatedId: m.escalatedId || null,
+      structuredResult: m.structuredResult || null,
+      citations: Array.isArray(m.citations) ? m.citations : [],
       streaming: false,
     }));
 }
@@ -177,6 +179,8 @@ export function mapServerMessagesToUi(serverMessages) {
       messageOrder: Number(m.message_order || 0),
       createdAt: m.created_at || null,
       escalatedId: null,
+      structuredResult: m.metadata?.structured_result || null,
+      citations: Array.isArray(m.metadata?.citations) ? m.metadata.citations : [],
       streaming: false,
     }));
 }

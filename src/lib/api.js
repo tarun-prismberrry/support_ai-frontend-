@@ -265,3 +265,71 @@ export async function fetchConversationMessages({
     onTrace,
   });
 }
+
+export function buildPaginationQuery(options = {}) {
+  const params = new URLSearchParams();
+  for (const [key, rawValue] of Object.entries(options)) {
+    if (rawValue === undefined || rawValue === null || rawValue === "") continue;
+    if (typeof rawValue === "boolean") {
+      if (rawValue) params.set(key, "true");
+      continue;
+    }
+    params.set(key, String(rawValue));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
+export async function fetchTicketsPage({ token, onTrace = null, ...filters } = {}) {
+  const qs = buildPaginationQuery(filters);
+  return apiRequest(`/api/v1/tickets${qs}`, { method: "GET", token, onTrace });
+}
+
+export async function fetchTicketCount({ token, onTrace = null, ...filters } = {}) {
+  const qs = buildPaginationQuery(filters);
+  return apiRequest(`/api/v1/tickets/count${qs}`, { method: "GET", token, onTrace });
+}
+
+export async function downloadTicketExport({
+  token,
+  format = "csv",
+  onTrace = null,
+  ...filters
+} = {}) {
+  const qs = buildPaginationQuery({ ...filters, format });
+  const path = `/api/v1/tickets/export${qs}`;
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  const startedAt = performance.now();
+  const resp = await fetch(`${BASE_URL}${path}`, { method: "GET", headers });
+  const elapsedMs = Math.round(performance.now() - startedAt);
+  if (onTrace) {
+    onTrace({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ts: new Date().toLocaleTimeString(),
+      method: "GET",
+      path,
+      status: resp.status,
+      elapsedMs,
+      code: resp.ok ? "OK" : `HTTP_${resp.status}`,
+      requestBody: null,
+      responsePreview: null,
+    });
+  }
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new ApiError(resp.status, `HTTP_${resp.status}`, text || "Ticket export failed");
+  }
+  const blob = await resp.blob();
+  const ext = format === "json" ? "json" : "csv";
+  if (typeof window !== "undefined") {
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `tickets-export.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  }
+  return { ok: true, format: ext, size: blob.size };
+}

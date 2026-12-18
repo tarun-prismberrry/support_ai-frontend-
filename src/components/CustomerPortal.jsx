@@ -1,19 +1,29 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
-import { apiRequest } from "../lib/api";
-import { formatTimestamp, formatUserSafeError } from "../lib/supportHelpers";
+import { apiRequest, buildPaginationQuery } from "../lib/api";
+import {
+  EMPTY_PAGE_STATE,
+  formatTimestamp,
+  formatUserSafeError,
+  toPaginatedState,
+} from "../lib/supportHelpers";
 import { formatStatusLabel, getStatusTone } from "../lib/messageFormatter";
 import ChatWidget from "./ChatWidget";
 import CopyBadge from "./CopyBadge";
+import PaginationControls from "./PaginationControls";
 
 export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent }) {
   const [tab, setTab] = useState("chat");
-  const [tickets, setTickets] = useState([]);
+  const [ticketPage, setTicketPage] = useState(EMPTY_PAGE_STATE);
+  const [loadingTickets, setLoadingTickets] = useState(false);
   const [selectedTicket, setSelectedTicket] = useState(null);
-  const [ticketMessages, setTicketMessages] = useState([]);
+  const [messagePage, setMessagePage] = useState(EMPTY_PAGE_STATE);
+  const [loadingMessages, setLoadingMessages] = useState(false);
   const [replyText, setReplyText] = useState("");
-  const [invoices, setInvoices] = useState([]);
+  const [invoicePage, setInvoicePage] = useState(EMPTY_PAGE_STATE);
+  const [loadingInvoices, setLoadingInvoices] = useState(false);
   const [kbQuery, setKbQuery] = useState("refund");
   const [kbResults, setKbResults] = useState([]);
   const [newTitle, setNewTitle] = useState("");
@@ -24,44 +34,70 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
   const [submittingReply, setSubmittingReply] = useState(false);
   const [submittingClose, setSubmittingClose] = useState(false);
 
-  async function loadTickets(targetId = null) {
+  const tickets = ticketPage.items;
+  const ticketMessages = messagePage.items;
+  const invoices = invoicePage.items;
+
+  async function loadTickets(
+    targetId = null,
+    { cursor = null, direction = null, pageSize = ticketPage.pageSize } = {}
+  ) {
     setError("");
+    setLoadingTickets(true);
     try {
-      const rows = await apiRequest("/api/v1/tickets?limit=30", { token, onTrace });
-      setTickets(rows);
+      const qs = buildPaginationQuery({
+        page_size: pageSize,
+        cursor: cursor || undefined,
+      });
+      const res = await apiRequest(`/api/v1/tickets${qs}`, { token, onTrace });
+      const nextState = toPaginatedState(res, ticketPage, direction, pageSize);
+      setTicketPage(nextState);
+      const rows = nextState.items;
       const idToSelect = targetId || selectedTicket?.id;
       if (idToSelect) {
         const found = rows.find((t) => t.id === idToSelect);
         if (found) await openTicket(found);
       } else if (rows.length > 0) {
         await openTicket(rows[0]);
+      } else {
+        setSelectedTicket(null);
       }
     } catch (err) {
       setError(`${err.code}: ${err.message}`);
+    } finally {
+      setLoadingTickets(false);
     }
   }
 
-  async function openTicket(ticket) {
+  async function openTicket(ticket, { cursor = null, direction = null } = {}) {
     setSelectedTicket(ticket);
     setError("");
+    setLoadingMessages(true);
     try {
-      const msgs = await apiRequest(`/api/v1/tickets/${ticket.id}/messages`, {
+      const qs = buildPaginationQuery({ page_size: 20, cursor: cursor || undefined });
+      const res = await apiRequest(`/api/v1/tickets/${ticket.id}/messages${qs}`, {
         token,
         onTrace,
       });
-      setTicketMessages(msgs);
+      setMessagePage(toPaginatedState(res, messagePage, direction, 20));
     } catch (err) {
       setError(`${err.code}: ${err.message}`);
+    } finally {
+      setLoadingMessages(false);
     }
   }
 
-  async function loadInvoices() {
+  async function loadInvoices({ cursor = null, direction = null, pageSize = invoicePage.pageSize } = {}) {
     setError("");
+    setLoadingInvoices(true);
     try {
-      const rows = await apiRequest("/api/v1/invoices?limit=25", { token, onTrace });
-      setInvoices(rows);
+      const qs = buildPaginationQuery({ page_size: pageSize, cursor: cursor || undefined });
+      const res = await apiRequest(`/api/v1/invoices${qs}`, { token, onTrace });
+      setInvoicePage(toPaginatedState(res, invoicePage, direction, pageSize));
     } catch (err) {
       setError(`${err.code}: ${err.message}`);
+    } finally {
+      setLoadingInvoices(false);
     }
   }
 
@@ -202,6 +238,7 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
             orgId={user.org_id}
             userId={user.user_id || user.id}
             mode="customer"
+            isStaff={false}
             onTrace={onTrace}
             onSseEvent={onSseEvent}
             onOpenTicket={(tid) => {
@@ -278,17 +315,26 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
         <div className="desk-two-col">
           <div className="panel">
             <div className="panel-head">
-              <h3>My Tickets ({tickets.length})</h3>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => loadTickets()}
-              >
-                Refresh
-              </button>
+              <h3>My Tickets ({ticketPage.totalCount ?? tickets.length})</h3>
+              <div className="btn-row">
+                <Link href="/tickets" className="btn btn-primary btn-sm">
+                  View All Tickets →
+                </Link>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => loadTickets()}
+                >
+                  Refresh
+                </button>
+              </div>
             </div>
             <div className="list-stack">
-              {tickets.length === 0 && <p className="muted">No support tickets yet.</p>}
+              {loadingTickets ? (
+                <p className="muted">Loading tickets...</p>
+              ) : (
+                tickets.length === 0 && <p className="muted">No support tickets yet.</p>
+              )}
               {tickets.map((t) => (
                 <div
                   key={t.id}
@@ -319,6 +365,25 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
                 </div>
               ))}
             </div>
+
+            <PaginationControls
+              compact
+              totalCount={ticketPage.totalCount}
+              returnedCount={tickets.length}
+              rangeStart={ticketPage.rangeStart}
+              rangeEnd={ticketPage.rangeEnd}
+              hasNext={ticketPage.hasNext}
+              hasPrevious={ticketPage.hasPrevious}
+              loading={loadingTickets}
+              pageSize={ticketPage.pageSize}
+              onPageSizeChange={(n) => loadTickets(null, { pageSize: n })}
+              onPrevious={() =>
+                loadTickets(null, { cursor: ticketPage.previousCursor, direction: "prev" })
+              }
+              onNext={() =>
+                loadTickets(null, { cursor: ticketPage.nextCursor, direction: "next" })
+              }
+            />
 
             <form onSubmit={handleCreateTicket} className="stack-form">
               <h4>Submit New Support Ticket</h4>
@@ -429,10 +494,16 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
 
                 <p className="ticket-desc">{selectedTicket.description}</p>
 
-                <h4>Conversation with Support (ticket_messages · {ticketMessages.length})</h4>
+                <h4>
+                  Conversation with Support (ticket_messages · {messagePage.totalCount ?? ticketMessages.length})
+                </h4>
                 <div className="thread-box">
-                  {ticketMessages.length === 0 && (
-                    <p className="muted">No messages on this ticket yet.</p>
+                  {loadingMessages ? (
+                    <p className="muted">Loading messages...</p>
+                  ) : (
+                    ticketMessages.length === 0 && (
+                      <p className="muted">No messages on this ticket yet.</p>
+                    )
                   )}
                   {ticketMessages.map((m) => (
                     <div
@@ -449,6 +520,31 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
                     </div>
                   ))}
                 </div>
+
+                {(messagePage.hasPrevious || messagePage.hasNext) && (
+                  <PaginationControls
+                    compact
+                    totalCount={messagePage.totalCount}
+                    returnedCount={ticketMessages.length}
+                    rangeStart={messagePage.rangeStart}
+                    rangeEnd={messagePage.rangeEnd}
+                    hasNext={messagePage.hasNext}
+                    hasPrevious={messagePage.hasPrevious}
+                    loading={loadingMessages}
+                    onPrevious={() =>
+                      openTicket(selectedTicket, {
+                        cursor: messagePage.previousCursor,
+                        direction: "prev",
+                      })
+                    }
+                    onNext={() =>
+                      openTicket(selectedTicket, {
+                        cursor: messagePage.nextCursor,
+                        direction: "next",
+                      })
+                    }
+                  />
+                )}
 
                 <form onSubmit={handleReply} className="chat-composer">
                   <input
@@ -471,12 +567,15 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
       {tab === "invoices" && (
         <div className="panel">
           <div className="panel-head">
-            <h3>My Invoices ({invoices.length})</h3>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={loadInvoices}>
+            <h3>My Invoices ({invoicePage.totalCount ?? invoices.length})</h3>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => loadInvoices()}>
               Refresh
             </button>
           </div>
           <div className="table-wrap">
+            {loadingInvoices ? (
+              <p className="muted">Loading invoices...</p>
+            ) : (
             <table className="data-table">
               <thead>
                 <tr>
@@ -505,7 +604,26 @@ export default function CustomerPortal({ token, user, brand, onTrace, onSseEvent
                 ))}
               </tbody>
             </table>
+            )}
           </div>
+          <PaginationControls
+            compact
+            totalCount={invoicePage.totalCount}
+            returnedCount={invoices.length}
+            rangeStart={invoicePage.rangeStart}
+            rangeEnd={invoicePage.rangeEnd}
+            hasNext={invoicePage.hasNext}
+            hasPrevious={invoicePage.hasPrevious}
+            loading={loadingInvoices}
+            pageSize={invoicePage.pageSize}
+            onPageSizeChange={(n) => loadInvoices({ pageSize: n })}
+            onPrevious={() =>
+              loadInvoices({ cursor: invoicePage.previousCursor, direction: "prev" })
+            }
+            onNext={() =>
+              loadInvoices({ cursor: invoicePage.nextCursor, direction: "next" })
+            }
+          />
         </div>
       )}
 
