@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { apiRequest } from "../lib/api";
+import { apiRequest, buildPaginationQuery } from "../lib/api";
 import {
+  EMPTY_PAGE_STATE,
   buildApproveRefundBody,
   buildCustomerMap,
   buildOrgDomainConfigUpdateBody,
@@ -13,9 +15,11 @@ import {
   getAllowedTicketTransitions,
   hasOrgSettingsWritePermission,
   resolveCustomerInfo,
+  toPaginatedState,
 } from "../lib/supportHelpers";
 import ChatWidget from "./ChatWidget";
 import CopyBadge from "./CopyBadge";
+import PaginationControls from "./PaginationControls";
 import {
   Icon,
   PriorityFlag,
@@ -71,7 +75,8 @@ export default function AgentPortal({
   };
 
   // Inbox state
-  const [tickets, setTickets] = useState([]);
+  const [ticketPage, setTicketPage] = useState(EMPTY_PAGE_STATE);
+  const [loadingTickets, setLoadingTickets] = useState(false);
   const [agents, setAgents] = useState([]);
   const [customersById, setCustomersById] = useState({});
   const [statusFilter, setStatusFilter] = useState("");
@@ -80,8 +85,8 @@ export default function AgentPortal({
   const [searchQuery, setSearchQuery] = useState("");
   const [selected, setSelected] = useState(null);
   const [mobileShowThread, setMobileShowThread] = useState(false);
-  const [messages, setMessages] = useState([]);
-  const [notes, setNotes] = useState([]);
+  const [messagePage, setMessagePage] = useState(EMPTY_PAGE_STATE);
+  const [notePage, setNotePage] = useState(EMPTY_PAGE_STATE);
   const [composerMode, setComposerMode] = useState("reply");
   const [replyText, setReplyText] = useState("");
   const [noteText, setNoteText] = useState("");
@@ -91,7 +96,8 @@ export default function AgentPortal({
   const [showCopilotModal, setShowCopilotModal] = useState(false);
 
   // Billing state
-  const [invoices, setInvoices] = useState([]);
+  const [invoicePage, setInvoicePage] = useState(EMPTY_PAGE_STATE);
+  const [loadingInvoices, setLoadingInvoices] = useState(false);
   const [invoiceId, setInvoiceId] = useState("");
   const [refundAmount, setRefundAmount] = useState("150.00");
   const [refundReason, setRefundReason] = useState("Service outage credit");
@@ -103,7 +109,7 @@ export default function AgentPortal({
   const [kbQuery, setKbQuery] = useState("");
   const [kbTier, setKbTier] = useState("");
   const [kbResults, setKbResults] = useState([]);
-  const [kbDocs, setKbDocs] = useState([]);
+  const [kbDocPage, setKbDocPage] = useState(EMPTY_PAGE_STATE);
   const [kbLoadingDocs, setKbLoadingDocs] = useState(false);
   const [kbUploadFile, setKbUploadFile] = useState(null);
   const [kbUploadTitle, setKbUploadTitle] = useState("");
@@ -119,8 +125,18 @@ export default function AgentPortal({
   const [settingsSection, setSettingsSection] = useState("routing");
   const [roles, setRoles] = useState([]);
   const [permissions, setPermissions] = useState([]);
-  const [users, setUsers] = useState([]);
-  const [auditLogs, setAuditLogs] = useState([]);
+  const [usersPage, setUsersPage] = useState(EMPTY_PAGE_STATE);
+  const [auditPage, setAuditPage] = useState(EMPTY_PAGE_STATE);
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [loadingAudits, setLoadingAudits] = useState(false);
+
+  const tickets = ticketPage.items;
+  const messages = messagePage.items;
+  const notes = notePage.items;
+  const invoices = invoicePage.items;
+  const kbDocs = kbDocPage.items;
+  const users = usersPage.items;
+  const auditLogs = auditPage.items;
   const [routingSettings, setRoutingSettings] = useState(null);
   const [savingRouting, setSavingRouting] = useState(false);
   const [routingNotice, setRoutingNotice] = useState("");
@@ -157,32 +173,42 @@ export default function AgentPortal({
 
   async function loadCustomers() {
     try {
-      const list = await apiRequest("/api/v1/customers?limit=50", { token, onTrace });
-      setCustomersById((prev) => ({ ...prev, ...buildCustomerMap(list) }));
+      const res = await apiRequest("/api/v1/customers?page_size=50", { token, onTrace });
+      setCustomersById((prev) => ({ ...prev, ...buildCustomerMap(res) }));
     } catch {
       // Non-blocking
     }
   }
 
-  async function loadTickets(selectId = null, keepMobileQueue = false) {
+  async function loadTickets(
+    selectId = null,
+    keepMobileQueue = false,
+    { cursor = null, direction = null, pageSize = ticketPage.pageSize } = {}
+  ) {
     setError("");
+    setLoadingTickets(true);
     try {
-      const params = new URLSearchParams({ limit: "40" });
-      if (statusFilter) params.set("status", statusFilter);
-      if (assignmentFilter === "unassigned") {
-        params.set("unassigned", "true");
-      } else if (assignmentFilter === "mine" && myUserId) {
-        params.set("assigned_agent_id", myUserId);
-      } else if (assignmentFilter) {
-        params.set("assigned_agent_id", assignmentFilter);
-      }
-      if (searchQuery.trim()) params.set("query", searchQuery.trim());
-      const [rows] = await Promise.all([
-        apiRequest(`/api/v1/tickets?${params}`, { token, onTrace }),
+      const qs = buildPaginationQuery({
+        page_size: pageSize,
+        cursor: cursor || undefined,
+        status: statusFilter || undefined,
+        unassigned: assignmentFilter === "unassigned" ? true : undefined,
+        assigned_agent_id:
+          assignmentFilter === "mine" && myUserId
+            ? myUserId
+            : assignmentFilter && assignmentFilter !== "unassigned" && assignmentFilter !== "mine"
+              ? assignmentFilter
+              : undefined,
+        query: searchQuery.trim() || undefined,
+      });
+      const [res] = await Promise.all([
+        apiRequest(`/api/v1/tickets${qs}`, { token, onTrace }),
         loadAgents(),
         loadCustomers(),
       ]);
-      setTickets(rows);
+      const nextState = toPaginatedState(res, ticketPage, direction, pageSize);
+      setTicketPage(nextState);
+      const rows = nextState.items;
       const target = selectId || selected?.id;
       const found = target ? rows.find((r) => r.id === target) : rows[0];
       if (found) {
@@ -192,6 +218,8 @@ export default function AgentPortal({
       }
     } catch (err) {
       setError(formatUserSafeError(err));
+    } finally {
+      setLoadingTickets(false);
     }
   }
 
@@ -201,8 +229,8 @@ export default function AgentPortal({
     setError("");
     try {
       const [msgs, nts, custDetail] = await Promise.all([
-        apiRequest(`/api/v1/tickets/${ticket.id}/messages`, { token, onTrace }),
-        apiRequest(`/api/v1/tickets/${ticket.id}/notes`, { token, onTrace }),
+        apiRequest(`/api/v1/tickets/${ticket.id}/messages?page_size=25`, { token, onTrace }),
+        apiRequest(`/api/v1/tickets/${ticket.id}/notes?page_size=25`, { token, onTrace }),
         ticket.customer_id && !customersById[ticket.customer_id]
           ? apiRequest(`/api/v1/customers/${ticket.customer_id}`, { token, onTrace }).catch(() => null)
           : Promise.resolve(null),
@@ -210,24 +238,29 @@ export default function AgentPortal({
       if (custDetail?.id) {
         setCustomersById((prev) => ({ ...prev, [custDetail.id]: custDetail }));
       }
-      setMessages(msgs);
-      setNotes(nts);
+      setMessagePage(toPaginatedState(msgs, EMPTY_PAGE_STATE, null, 25));
+      setNotePage(toPaginatedState(nts, EMPTY_PAGE_STATE, null, 25));
     } catch (err) {
       setError(formatUserSafeError(err));
     }
   }
 
-  async function loadInvoices() {
+  async function loadInvoices({ cursor = null, direction = null, pageSize = invoicePage.pageSize } = {}) {
     setError("");
+    setLoadingInvoices(true);
     try {
-      const [rows] = await Promise.all([
-        apiRequest("/api/v1/invoices?limit=25", { token, onTrace }),
+      const qs = buildPaginationQuery({ page_size: pageSize, cursor: cursor || undefined });
+      const [res] = await Promise.all([
+        apiRequest(`/api/v1/invoices${qs}`, { token, onTrace }),
         loadCustomers(),
       ]);
-      setInvoices(rows);
-      if (rows.length > 0 && !invoiceId) setInvoiceId(rows[0].id);
+      const nextState = toPaginatedState(res, invoicePage, direction, pageSize);
+      setInvoicePage(nextState);
+      if (nextState.items.length > 0 && !invoiceId) setInvoiceId(nextState.items[0].id);
     } catch (err) {
       setError(formatUserSafeError(err));
+    } finally {
+      setLoadingInvoices(false);
     }
   }
 
@@ -252,16 +285,17 @@ export default function AgentPortal({
     }
   }
 
-  async function loadKbDocuments() {
+  async function loadKbDocuments({ cursor = null, direction = null, pageSize = kbDocPage.pageSize } = {}) {
     setKbLoadingDocs(true);
     try {
-      const docs = await apiRequest("/api/v1/kb/documents?limit=30", {
+      const qs = buildPaginationQuery({ page_size: pageSize, cursor: cursor || undefined });
+      const docs = await apiRequest(`/api/v1/kb/documents${qs}`, {
         token,
         onTrace,
       });
-      setKbDocs(Array.isArray(docs) ? docs : []);
+      setKbDocPage(toPaginatedState(docs, kbDocPage, direction, pageSize));
     } catch (err) {
-      setKbDocs([]);
+      setKbDocPage(EMPTY_PAGE_STATE);
       setKbActionNotice(formatUserSafeError(err));
     } finally {
       setKbLoadingDocs(false);
@@ -358,6 +392,34 @@ export default function AgentPortal({
     };
   }
 
+  async function loadUsersPage({ cursor = null, direction = null } = {}) {
+    if (!isAdmin) return;
+    setLoadingUsers(true);
+    try {
+      const qs = buildPaginationQuery({ page_size: 20, cursor: cursor || undefined });
+      const res = await apiRequest(`/api/v1/users${qs}`, { token, onTrace });
+      setUsersPage(toPaginatedState(res, usersPage, direction, 20));
+    } catch (err) {
+      setError(formatUserSafeError(err));
+    } finally {
+      setLoadingUsers(false);
+    }
+  }
+
+  async function loadAuditPage({ cursor = null, direction = null } = {}) {
+    if (!isAdmin) return;
+    setLoadingAudits(true);
+    try {
+      const qs = buildPaginationQuery({ page_size: 20, cursor: cursor || undefined });
+      const res = await apiRequest(`/api/v1/audit-logs${qs}`, { token, onTrace });
+      setAuditPage(toPaginatedState(res, auditPage, direction, 20));
+    } catch (err) {
+      setError(formatUserSafeError(err));
+    } finally {
+      setLoadingAudits(false);
+    }
+  }
+
   async function loadAdminData() {
     setError("");
     setDomainNotice("");
@@ -366,8 +428,8 @@ export default function AgentPortal({
       const [r, p, u, a, rs, dc] = await Promise.all([
         isAdmin ? apiRequest("/api/v1/roles", { token, onTrace }) : Promise.resolve([]),
         isAdmin ? apiRequest("/api/v1/permissions", { token, onTrace }) : Promise.resolve([]),
-        isAdmin ? apiRequest("/api/v1/users?limit=30", { token, onTrace }) : Promise.resolve([]),
-        isAdmin ? apiRequest("/api/v1/audit-logs?limit=25", { token, onTrace }) : Promise.resolve([]),
+        isAdmin ? apiRequest("/api/v1/users?page_size=20", { token, onTrace }) : Promise.resolve([]),
+        isAdmin ? apiRequest("/api/v1/audit-logs?page_size=20", { token, onTrace }) : Promise.resolve([]),
         canManageOrgSettings
           ? apiRequest("/api/v1/orgs/routing-settings", { token, onTrace })
           : Promise.resolve(null),
@@ -377,8 +439,8 @@ export default function AgentPortal({
       ]);
       setRoles(r);
       setPermissions(p);
-      setUsers(u);
-      setAuditLogs(a);
+      setUsersPage(toPaginatedState(u, EMPTY_PAGE_STATE, null, 20));
+      setAuditPage(toPaginatedState(a, EMPTY_PAGE_STATE, null, 20));
       setRoutingSettings(rs);
       setDomainForm(dc ? toDomainForm(dc) : null);
     } catch (err) {
@@ -729,6 +791,7 @@ export default function AgentPortal({
       mode="copilot"
       boundTicketId={selected?.id || ""}
       canApproveHitl={canApproveHitl}
+      isStaff
       onTrace={onTrace}
       onSseEvent={onSseEvent}
       onOpenTicket={(tid) => loadTickets(tid)}
@@ -857,6 +920,27 @@ export default function AgentPortal({
                 })
               )}
             </div>
+
+            {(ticketPage.hasPrevious || ticketPage.hasNext) && (
+              <div style={{ padding: "0 10px 8px" }}>
+                <PaginationControls
+                  compact
+                  totalCount={ticketPage.totalCount}
+                  returnedCount={tickets.length}
+                  rangeStart={ticketPage.rangeStart}
+                  rangeEnd={ticketPage.rangeEnd}
+                  hasNext={ticketPage.hasNext}
+                  hasPrevious={ticketPage.hasPrevious}
+                  loading={loadingTickets}
+                  onPrevious={() =>
+                    loadTickets(null, true, { cursor: ticketPage.previousCursor, direction: "prev" })
+                  }
+                  onNext={() =>
+                    loadTickets(null, true, { cursor: ticketPage.nextCursor, direction: "next" })
+                  }
+                />
+              </div>
+            )}
 
             <button
               type="button"
@@ -1122,6 +1206,9 @@ export default function AgentPortal({
                 <p className="quiet">{filteredTickets.length} records in your organization</p>
               </div>
               <div className="line">
+                <Link href="/tickets" className="btn btn-sm">
+                  Full workspace
+                </Link>
                 <button type="button" className="btn" onClick={handleExportCsv}>
                   <Icon name="download" size={15} />
                   Export CSV
@@ -1217,6 +1304,27 @@ export default function AgentPortal({
                 })
               )}
             </div>
+
+            {(ticketPage.hasPrevious || ticketPage.hasNext || tickets.length > 0) && (
+              <PaginationControls
+                compact
+                totalCount={ticketPage.totalCount}
+                returnedCount={tickets.length}
+                rangeStart={ticketPage.rangeStart}
+                rangeEnd={ticketPage.rangeEnd}
+                hasNext={ticketPage.hasNext}
+                hasPrevious={ticketPage.hasPrevious}
+                loading={loadingTickets}
+                pageSize={ticketPage.pageSize}
+                onPageSizeChange={(n) => loadTickets(null, true, { pageSize: n })}
+                onPrevious={() =>
+                  loadTickets(null, true, { cursor: ticketPage.previousCursor, direction: "prev" })
+                }
+                onNext={() =>
+                  loadTickets(null, true, { cursor: ticketPage.nextCursor, direction: "next" })
+                }
+              />
+            )}
           </div>
         </div>
       )}
@@ -1230,7 +1338,7 @@ export default function AgentPortal({
                 <h1>Billing & refunds</h1>
                 <p className="quiet">Organization invoices and human-in-the-loop refund approvals (&gt; $100)</p>
               </div>
-              <button type="button" className="btn" onClick={loadInvoices}>
+              <button type="button" className="btn" onClick={() => loadInvoices()}>
                 <Icon name="refresh" size={15} />
                 Refresh
               </button>
@@ -1314,6 +1422,28 @@ export default function AgentPortal({
                       </button>
                     );
                   })
+                )}
+                {(invoicePage.hasPrevious || invoicePage.hasNext || invoices.length > 0) && (
+                  <div style={{ padding: "8px 10px" }}>
+                    <PaginationControls
+                      compact
+                      totalCount={invoicePage.totalCount}
+                      returnedCount={invoices.length}
+                      rangeStart={invoicePage.rangeStart}
+                      rangeEnd={invoicePage.rangeEnd}
+                      hasNext={invoicePage.hasNext}
+                      hasPrevious={invoicePage.hasPrevious}
+                      loading={loadingInvoices}
+                      pageSize={invoicePage.pageSize}
+                      onPageSizeChange={(n) => loadInvoices({ pageSize: n })}
+                      onPrevious={() =>
+                        loadInvoices({ cursor: invoicePage.previousCursor, direction: "prev" })
+                      }
+                      onNext={() =>
+                        loadInvoices({ cursor: invoicePage.nextCursor, direction: "next" })
+                      }
+                    />
+                  </div>
                 )}
               </div>
 
@@ -1594,6 +1724,28 @@ export default function AgentPortal({
                       </div>
                     ))
                   )}
+                  {(kbDocPage.hasPrevious || kbDocPage.hasNext || kbDocs.length > 0) && (
+                    <div style={{ padding: "8px 10px" }}>
+                      <PaginationControls
+                        compact
+                        totalCount={kbDocPage.totalCount}
+                        returnedCount={kbDocs.length}
+                        rangeStart={kbDocPage.rangeStart}
+                        rangeEnd={kbDocPage.rangeEnd}
+                        hasNext={kbDocPage.hasNext}
+                        hasPrevious={kbDocPage.hasPrevious}
+                        loading={kbLoadingDocs}
+                        pageSize={kbDocPage.pageSize}
+                        onPageSizeChange={(n) => loadKbDocuments({ pageSize: n })}
+                        onPrevious={() =>
+                          loadKbDocuments({ cursor: kbDocPage.previousCursor, direction: "prev" })
+                        }
+                        onNext={() =>
+                          loadKbDocuments({ cursor: kbDocPage.nextCursor, direction: "next" })
+                        }
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1806,7 +1958,7 @@ export default function AgentPortal({
                     </div>
 
                     <div>
-                      <h2 style={{ marginBottom: 4 }}>Organization users ({users.length})</h2>
+                      <h2 style={{ marginBottom: 4 }}>Organization users ({usersPage.totalCount ?? users.length})</h2>
                       <div className="stack" style={{ gap: 8, marginTop: 12 }}>
                         {users.map((u) => (
                           <div key={u.id} style={{ padding: "12px 14px", border: "1px solid var(--line)", borderRadius: 10 }}>
@@ -1827,13 +1979,31 @@ export default function AgentPortal({
                           </div>
                         ))}
                       </div>
+                      {(usersPage.hasPrevious || usersPage.hasNext) && (
+                        <PaginationControls
+                          compact
+                          totalCount={usersPage.totalCount}
+                          returnedCount={users.length}
+                          rangeStart={usersPage.rangeStart}
+                          rangeEnd={usersPage.rangeEnd}
+                          hasNext={usersPage.hasNext}
+                          hasPrevious={usersPage.hasPrevious}
+                          loading={loadingUsers}
+                          onPrevious={() =>
+                            loadUsersPage({ cursor: usersPage.previousCursor, direction: "prev" })
+                          }
+                          onNext={() =>
+                            loadUsersPage({ cursor: usersPage.nextCursor, direction: "next" })
+                          }
+                        />
+                      )}
                     </div>
                   </div>
                 )}
 
                 {settingsSection === "audit" && isAdmin && (
                   <>
-                    <h2 style={{ marginBottom: 4 }}>Audit log ({auditLogs.length})</h2>
+                    <h2 style={{ marginBottom: 4 }}>Audit log ({auditPage.totalCount ?? auditLogs.length})</h2>
                     <p className="quiet sm" style={{ marginBottom: 14 }}>
                       Immutable record of administrative, financial, and security actions.
                     </p>
@@ -1856,6 +2026,24 @@ export default function AgentPortal({
                         </div>
                       ))}
                     </div>
+                    {(auditPage.hasPrevious || auditPage.hasNext) && (
+                      <PaginationControls
+                        compact
+                        totalCount={auditPage.totalCount}
+                        returnedCount={auditLogs.length}
+                        rangeStart={auditPage.rangeStart}
+                        rangeEnd={auditPage.rangeEnd}
+                        hasNext={auditPage.hasNext}
+                        hasPrevious={auditPage.hasPrevious}
+                        loading={loadingAudits}
+                        onPrevious={() =>
+                          loadAuditPage({ cursor: auditPage.previousCursor, direction: "prev" })
+                        }
+                        onNext={() =>
+                          loadAuditPage({ cursor: auditPage.nextCursor, direction: "next" })
+                        }
+                      />
+                    )}
                   </>
                 )}
               </div>

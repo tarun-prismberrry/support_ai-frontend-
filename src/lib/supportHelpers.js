@@ -179,8 +179,12 @@ export function formatTimestamp(value) {
 
 export function buildCustomerMap(customers) {
   const map = {};
-  if (!Array.isArray(customers)) return map;
-  for (const c of customers) {
+  const list = Array.isArray(customers)
+    ? customers
+    : Array.isArray(customers?.items)
+      ? customers.items
+      : [];
+  for (const c of list) {
     if (c && c.id) {
       map[String(c.id)] = c;
     }
@@ -262,5 +266,53 @@ export function buildOrgDomainConfigUpdateBody(form) {
     ),
     customer_refusal_message: customerRefusal || null,
     staff_refusal_message: staffRefusal || null,
+  };
+}
+
+export const EMPTY_PAGE_STATE = {
+  items: [],
+  totalCount: null,
+  pageSize: 10,
+  rangeStart: 0,
+  rangeEnd: 0,
+  hasNext: false,
+  hasPrevious: false,
+  nextCursor: null,
+  previousCursor: null,
+};
+
+export function toPaginatedState(payload, prevState = EMPTY_PAGE_STATE, direction = null, fallbackSize = 10) {
+  const items = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.items)
+      ? payload.items
+      : [];
+  const count = items.length;
+  let rangeStart = count > 0 ? 1 : 0;
+  let rangeEnd = count;
+  if (direction === "next" && count > 0 && prevState?.rangeEnd > 0) {
+    rangeStart = prevState.rangeEnd + 1;
+    rangeEnd = rangeStart + count - 1;
+  } else if (direction === "prev" && count > 0 && prevState?.rangeStart > 1) {
+    rangeEnd = Math.max(count, prevState.rangeStart - 1);
+    rangeStart = Math.max(1, rangeEnd - count + 1);
+  }
+  return {
+    items,
+    totalCount:
+      typeof payload?.total_count === "number"
+        ? payload.total_count
+        : Array.isArray(payload)
+          ? payload.length
+          : payload?.total_count === null
+            ? null
+            : count,
+    pageSize: Number(payload?.page_size || fallbackSize),
+    rangeStart,
+    rangeEnd,
+    hasNext: Boolean(payload?.has_next),
+    hasPrevious: Boolean(payload?.has_previous),
+    nextCursor: payload?.next_cursor || null,
+    previousCursor: payload?.previous_cursor || null,
   };
 }

@@ -1922,3 +1922,118 @@ details.kb-item p {
     width: 100%;
   }
 }
+
+/* Conversational & Portal Pagination Controls */
+.pagination-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #f8fafc;
+  margin-top: 8px;
+}
+
+.pagination-bar-compact {
+  padding: 6px 10px;
+  font-size: 0.8rem;
+}
+
+.pagination-summary {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--slate);
+}
+
+.pagination-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pagination-size-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.76rem;
+  color: var(--slate);
+}
+
+.pagination-size-label select {
+  padding: 3px 24px 3px 6px;
+  min-height: 28px;
+  font-size: 0.76rem;
+}
+
+.chat-structured-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.chat-structured-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chat-filter-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.chat-filter-row select {
+  font-size: 0.78rem;
+  min-height: 30px;
+  padding: 3px 24px 3px 6px;
+}
+
+.ordinal-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e9eff8;
+  color: var(--ink);
+}
+
+.chat-metric-big {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.chat-metric-sub {
+  font-size: 0.82rem;
+  color: var(--slate);
+}
+
+.summary-pill-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.advanced-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+  align-items: center;
+}
+
+.row-selected {
+  background: var(--tint) !important;
+}

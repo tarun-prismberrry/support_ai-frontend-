@@ -30,6 +30,7 @@ import {
   selectScopedThread,
   startNewScopedThread,
 } from "../lib/chatStorage";
+import ChatTicketListPanel from "./ChatTicketListPanel";
 import CopyBadge from "./CopyBadge";
 import { Icon } from "./Icons";
 
@@ -53,18 +54,74 @@ function InlineFormatted({ text }) {
   });
 }
 
-function AssistantMessageContent({ content, onOpenTicket }) {
+function AssistantMessageContent({
+  content,
+  structuredResult = null,
+  citations = [],
+  token = "",
+  isStaff = false,
+  onTrace = null,
+  onOpenTicket = null,
+}) {
   const parsed = parseAssistantMessage(content);
+  const structuredHandledTypes = new Set([
+    "ticket_list",
+    "ticket_detail",
+    "ticket_count",
+    "ticket_summary",
+    "page_summary",
+    "ticket_export",
+  ]);
+  const hasRichPanel = Boolean(
+    structuredResult && structuredHandledTypes.has(structuredResult.type)
+  );
+  const effectiveRefs =
+    Array.isArray(citations) && citations.length > 0
+      ? citations.map((c) => {
+          const id = String(c.identifier || c.id || "");
+          const kind = String(c.source_type || c.kind || "ticket").toLowerCase();
+          return {
+            kind,
+            id,
+            shortId: c.short_id || (id.length > 12 ? id.slice(0, 8) : id),
+            summary: c.summary || "",
+          };
+        })
+      : parsed.references;
+
+  if (hasRichPanel && structuredResult.type === "ticket_list") {
+    return (
+      <div className="ai-structured">
+        <ChatTicketListPanel
+          initialResult={structuredResult}
+          token={token}
+          isStaff={isStaff}
+          onTrace={onTrace}
+          onOpenTicket={onOpenTicket}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="ai-structured">
+      {hasRichPanel && (
+        <ChatTicketListPanel
+          initialResult={structuredResult}
+          token={token}
+          isStaff={isStaff}
+          onTrace={onTrace}
+          onOpenTicket={onOpenTicket}
+        />
+      )}
+
       {parsed.intro && (
         <p className="ai-intro">
           <InlineFormatted text={parsed.intro} />
         </p>
       )}
 
-      {parsed.tickets.length > 0 && (
+      {!hasRichPanel && parsed.tickets.length > 0 && (
         <div className="ai-ticket-list">
           {parsed.tickets.map((t) => {
             const tone = getStatusTone(t.status);
@@ -142,22 +199,26 @@ function AssistantMessageContent({ content, onOpenTicket }) {
         );
       })}
 
-      {parsed.references.length > 0 && (
+      {effectiveRefs.length > 0 && (
         <div className="ai-refs">
-          <span className="ai-refs-label">Sources</span>
-          {parsed.references.map((ref) =>
+          <span className="ai-refs-label">Sources ({effectiveRefs.length})</span>
+          {effectiveRefs.map((ref, idx) =>
             ref.kind === "ticket" && onOpenTicket ? (
               <button
-                key={`${ref.kind}:${ref.id}`}
+                key={`${ref.kind}:${ref.id}:${idx}`}
                 type="button"
                 className="ref-chip ref-chip-clickable"
-                title={ref.id}
+                title={ref.summary || ref.id}
                 onClick={() => onOpenTicket(ref.id)}
               >
                 {ref.kind} #{ref.shortId}
               </button>
             ) : (
-              <span key={`${ref.kind}:${ref.id}`} className="ref-chip" title={ref.id}>
+              <span
+                key={`${ref.kind}:${ref.id}:${idx}`}
+                className="ref-chip"
+                title={ref.summary || ref.id}
+              >
                 {ref.kind} #{ref.shortId}
               </span>
             )
@@ -177,6 +238,7 @@ export default function ChatWidget({
   mode = "customer",
   boundTicketId = "",
   canApproveHitl = false,
+  isStaff = false,
   onTrace,
   onSseEvent,
   onOpenTicket = null,
@@ -476,6 +538,13 @@ export default function ChatWidget({
             const ticketAction =
               evt.data?.ticket_action || (createdTicketId ? "created" : escalatedId ? "escalated" : null);
             const actionTicketId = createdTicketId || escalatedId;
+            const structuredResult =
+              evt.data?.structured_result || evt.data?.metadata?.structured_result || null;
+            const citations = Array.isArray(evt.data?.citations)
+              ? evt.data.citations
+              : Array.isArray(evt.data?.metadata?.citations)
+                ? evt.data.metadata.citations
+                : [];
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role === "assistant" && last.streaming) {
@@ -486,6 +555,8 @@ export default function ChatWidget({
                     content: finalText,
                     escalatedId: actionTicketId,
                     ticketAction,
+                    structuredResult,
+                    citations,
                     streaming: false,
                   },
                 ];
@@ -497,6 +568,8 @@ export default function ChatWidget({
                   content: finalText,
                   escalatedId: actionTicketId,
                   ticketAction,
+                  structuredResult,
+                  citations,
                   streaming: false,
                 },
               ];
@@ -898,7 +971,15 @@ export default function ChatWidget({
                   </h4>
                   {m.streaming && <span className="pill open">Live</span>}
                 </div>
-                <AssistantMessageContent content={m.content} onOpenTicket={onOpenTicket} />
+                <AssistantMessageContent
+                  content={m.content}
+                  structuredResult={m.structuredResult || null}
+                  citations={m.citations || []}
+                  token={token}
+                  isStaff={Boolean(isStaff || mode === "copilot" || canApproveHitl)}
+                  onTrace={onTrace}
+                  onOpenTicket={onOpenTicket}
+                />
                 {m.escalatedId && onOpenTicket && (
                   <button
                     type="button"
@@ -1095,7 +1176,15 @@ export default function ChatWidget({
                       <span className="avatar tiny">{brandName[0]}</span>
                     )}
                     <div className="sp">
-                      <AssistantMessageContent content={m.content} onOpenTicket={onOpenTicket} />
+                      <AssistantMessageContent
+                        content={m.content}
+                        structuredResult={m.structuredResult || null}
+                        citations={m.citations || []}
+                        token={token}
+                        isStaff={Boolean(isStaff || canApproveHitl)}
+                        onTrace={onTrace}
+                        onOpenTicket={onOpenTicket}
+                      />
                       {m.escalatedId && onOpenTicket && (
                         <button
                           type="button"
