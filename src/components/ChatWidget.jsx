@@ -22,7 +22,6 @@ import {
   parseAssistantMessage,
   parseInlineSegments,
 } from "../lib/messageFormatter";
-import CopyBadge from "./CopyBadge";
 import {
   buildChatScopeKey,
   mapServerMessagesToUi,
@@ -31,18 +30,19 @@ import {
   selectScopedThread,
   startNewScopedThread,
 } from "../lib/chatStorage";
+import CopyBadge from "./CopyBadge";
+import { Icon } from "./Icons";
 
 const CUSTOMER_SUGGESTIONS = [
-  "Show all my tickets",
-  "What is your refund policy for Enterprise Cloud Suite?",
-  "I was double-charged on my latest invoice, please help.",
-  "Why is my API Gateway Pro returning 502 errors?",
+  { icon: "ticket", label: "Show all my tickets", prompt: "Show all my tickets" },
+  { icon: "receipt", label: "Explain my latest invoice", prompt: "Show my invoices and explain my latest invoice." },
+  { icon: "wrench", label: "Troubleshoot a product issue", prompt: "Why is my API Gateway Pro returning 502 errors?" },
 ];
 
 const COPILOT_SUGGESTIONS = [
-  "Summarize this customer ticket and suggest next steps.",
+  "Summarize this customer ticket including internal notes and linked invoice details.",
+  "Summarize internal notes and draft a polite customer reply.",
   "Search internal_staff KB for refund exception rules.",
-  "Draft a polite customer-facing response.",
 ];
 
 function InlineFormatted({ text }) {
@@ -79,8 +79,9 @@ function AssistantMessageContent({ content, onOpenTicket }) {
               >
                 <div className="ai-ticket-top">
                   <span className={`pill pill-${tone}`}>{formatStatusLabel(t.status)}</span>
-                  <code className="ai-ticket-id">#{t.shortId}</code>
-                  <span className="ai-ticket-open-hint">Open →</span>
+                  <code>#{t.shortId}</code>
+                  <span className="sp" />
+                  <small className="link">Open →</small>
                 </div>
                 <div className="ai-ticket-title">{t.title}</div>
               </button>
@@ -88,7 +89,7 @@ function AssistantMessageContent({ content, onOpenTicket }) {
               <div key={t.id} className="ai-ticket-item" title={t.id}>
                 <div className="ai-ticket-top">
                   <span className={`pill pill-${tone}`}>{formatStatusLabel(t.status)}</span>
-                  <code className="ai-ticket-id">#{t.shortId}</code>
+                  <code>#{t.shortId}</code>
                 </div>
                 <div className="ai-ticket-title">{t.title}</div>
               </div>
@@ -172,6 +173,7 @@ export default function ChatWidget({
   brandName,
   orgId = "",
   userId = "",
+  userName = "",
   mode = "customer",
   boundTicketId = "",
   canApproveHitl = false,
@@ -181,6 +183,8 @@ export default function ChatWidget({
   onUseDraft = null,
   onHitlRequired = null,
   onHitlResolved = null,
+  onCreateTicket = null,
+  onCloseModal = null,
 }) {
   const scopeKey = buildChatScopeKey({ orgId, userId, mode, boundTicketId });
   const [threadId, setThreadId] = useState("");
@@ -198,6 +202,7 @@ export default function ChatWidget({
   const [savedThreads, setSavedThreads] = useState([]);
   const [loadingConversations, setLoadingConversations] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
 
   const abortRef = useRef(null);
   const messagesListRef = useRef(null);
@@ -206,6 +211,9 @@ export default function ChatWidget({
   const seenSeqRef = useRef(new Set());
   const hydratedKeyRef = useRef("");
   const threadIdRef = useRef("");
+
+  const firstName = String(userName || "").trim().split(/\s+/)[0] || "there";
+  const isPrimaryBrand = brandName === "ਮਿੱਤਰਾਂ ਦਾ Agent";
 
   useEffect(() => {
     threadIdRef.current = threadId;
@@ -261,6 +269,20 @@ export default function ChatWidget({
     }
   }
 
+  function handleStartNewChat() {
+    historyFetchGenRef.current += 1;
+    const storage = typeof window !== "undefined" ? window.localStorage : null;
+    startNewScopedThread(storage, scopeKey);
+    setThreadId("");
+    setMessages([]);
+    setActiveJob(null);
+    setLastSeq(0);
+    setPendingHitl(null);
+    setLoadingMessages(false);
+    setError("");
+    setHistoryModalOpen(false);
+  }
+
   async function handleSelectConversation(targetThreadId) {
     if (!token || !targetThreadId || submitting || streaming) return;
     abortRef.current?.abort();
@@ -282,6 +304,7 @@ export default function ChatWidget({
     setError("");
     setStreaming(false);
     setSubmitting(false);
+    setHistoryModalOpen(false);
 
     await loadConversationMessagesFromServer(targetThreadId, gen);
   }
@@ -405,7 +428,7 @@ export default function ChatWidget({
     const sessionId = ++streamSessionRef.current;
 
     setStreaming(true);
-    setLiveStep(reconnectAttempt > 0 ? "Reconnecting SSE stream..." : "Waiting for orchestrator worker...");
+    setLiveStep(reconnectAttempt > 0 ? "Reconnecting..." : "Thinking...");
     setError("");
 
     let assistantBuffer = "";
@@ -430,9 +453,9 @@ export default function ChatWidget({
           if (onSseEvent) onSseEvent({ jobId: jobId || streamUrl, ...evt });
 
           if (evt.event === "status") {
-            setLiveStep(`Step: ${evt.data?.step || "processing"}`);
+            setLiveStep(`${evt.data?.step || "processing"}`);
           } else if (evt.event === "tool_call") {
-            setLiveStep(`Tool: ${evt.data?.tool || "running"} (${evt.data?.status || ""})`);
+            setLiveStep(`Checking ${evt.data?.tool || "tool"}...`);
           } else if (evt.event === "token" && evt.data?.text) {
             setLiveStep("");
             assistantBuffer += evt.data.text;
@@ -450,7 +473,8 @@ export default function ChatWidget({
             const finalText = evt.data?.reply || assistantBuffer || "(Completed)";
             const createdTicketId = evt.data?.created_ticket_id || null;
             const escalatedId = evt.data?.escalated_ticket_id || null;
-            const ticketAction = evt.data?.ticket_action || (createdTicketId ? "created" : escalatedId ? "escalated" : null);
+            const ticketAction =
+              evt.data?.ticket_action || (createdTicketId ? "created" : escalatedId ? "escalated" : null);
             const actionTicketId = createdTicketId || escalatedId;
             setMessages((prev) => {
               const last = prev[prev.length - 1];
@@ -491,7 +515,7 @@ export default function ChatWidget({
             }
           } else if (evt.event === "hitl_required") {
             reachedTerminalOrPause = true;
-            setLiveStep("Paused for Org Admin HITL Approval");
+            setLiveStep("Awaiting admin approval");
             const parsed = parseHitlRequiredEvent(evt.data, jobMeta, boundTicketId);
             if (!parsed.valid) {
               setError(`VALIDATION_ERROR: ${parsed.error}`);
@@ -628,351 +652,526 @@ export default function ChatWidget({
     }
   }
 
-  const suggestions = mode === "copilot" ? COPILOT_SUGGESTIONS : CUSTOMER_SUGGESTIONS;
-
-  return (
-    <div className="chat-widget">
-      <div className="widget-header">
-        <div>
-          <div className="widget-title">
-            {mode === "copilot" ? "AI Agent Copilot (Private)" : `${brandName} AI Assistant`}
-          </div>
-          <div className="widget-sub">
-            {mode === "copilot"
-              ? "Stored in orchestrator.session_messages · Hidden from customer"
-              : "Answers via RAG & MCP · Escalates to Support Ticket only if unresolved"}
-          </div>
-          {(boundTicketId || threadId || activeJob?.job_id) && (
-            <div className="btn-row" style={{ marginTop: 6 }}>
-              {boundTicketId && <CopyBadge value={boundTicketId} short label="ticket_id" />}
-              {threadId && <CopyBadge value={threadId} short label="thread_id" />}
-              {activeJob?.job_id && <CopyBadge value={activeJob.job_id} short label="job_id" />}
-            </div>
-          )}
-        </div>
-        <div className="btn-row">
-          {savedThreads.length > 0 && (
-            <select
-              className="thread-select"
-              aria-label="Saved conversations"
-              value={threadId || "__new__"}
-              disabled={submitting || streaming || loadingConversations}
-              onChange={(e) => {
-                const val = e.target.value;
-                if (val === "__new__") {
-                  historyFetchGenRef.current += 1;
-                  const storage = typeof window !== "undefined" ? window.localStorage : null;
-                  startNewScopedThread(storage, scopeKey);
-                  setThreadId("");
-                  setMessages([]);
-                  setActiveJob(null);
-                  setLastSeq(0);
-                  setPendingHitl(null);
-                  setLoadingMessages(false);
-                  setError("");
-                } else {
-                  handleSelectConversation(val);
-                }
-              }}
-            >
-              {!threadId && <option value="__new__">Current: New Chat</option>}
-              {savedThreads.map((t) => (
-                <option key={t.key} value={t.key}>
-                  {t.title} ({t.messageCount ?? t.messages?.length ?? 0})
-                </option>
-              ))}
-            </select>
-          )}
-          {(messages.length > 0 || threadId) && !streaming && !submitting && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => {
-                historyFetchGenRef.current += 1;
-                const storage = typeof window !== "undefined" ? window.localStorage : null;
-                startNewScopedThread(storage, scopeKey);
-                setThreadId("");
-                setMessages([]);
-                setActiveJob(null);
-                setLastSeq(0);
-                setPendingHitl(null);
-                setLoadingMessages(false);
-                setError("");
-              }}
-            >
-              + New Chat
-            </button>
-          )}
-          {streaming && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => abortRef.current?.abort()}
-            >
-              Pause SSE
-            </button>
-          )}
-          {activeJob && !streaming && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => startStream(activeJob, lastSeq, 0)}
-            >
-              Replay (seq {lastSeq})
-            </button>
-          )}
-        </div>
+  const hitlCard = pendingHitl && pendingHitl.status === "pending" && (
+    <div className="copilot-card private-card">
+      <div className="copilot-card-head">
+        <h4>
+          <Icon name="shield" size={15} />
+          Pending refund approval
+        </h4>
+        <span className="pill progress">${pendingHitl.amount}</span>
       </div>
-
-      {activeJob && (
-        <div className="job-strip">
-          <span>
-            <code>mode: {mode}</code>
-          </span>
-          <span>
-            <code>thread: {threadId.slice(0, 8)}</code>
-          </span>
-          <span>
-            <code>job: {activeJob.job_id.slice(0, 8)}</code>
-          </span>
-          {liveStep && <span className="pill pill-blue">{liveStep}</span>}
+      <div className="muted" style={{ marginBottom: 8 }}>
+        Invoice <code>{pendingHitl.invoice_id.slice(0, 8)}...</code>
+      </div>
+      {canApproveHitl ? (
+        <div className="stack" style={{ gap: 8 }}>
+          <input
+            className="control"
+            value={rejectReason}
+            onChange={(e) => setRejectReason(e.target.value)}
+            placeholder="Rejection reason (min 3 chars)"
+            disabled={hitlSubmitting}
+          />
+          <div className="flex wrap">
+            <button
+              type="button"
+              className="btn primary btn-sm"
+              disabled={hitlSubmitting}
+              onClick={() => handleHitlDecision("approved")}
+            >
+              {hitlSubmitting ? "Working..." : "Approve"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              disabled={hitlSubmitting || rejectReason.trim().length < 3}
+              onClick={() => handleHitlDecision("rejected")}
+            >
+              Reject
+            </button>
+          </div>
         </div>
+      ) : (
+        <small>Awaiting Organization Admin approval in Billing.</small>
       )}
+    </div>
+  );
 
-      <div className="chat-messages" ref={messagesListRef}>
-        {(loadingConversations || loadingMessages) && messages.length === 0 && (
-          <div className="typing-status" style={{ marginBottom: 12 }}>
-            <span className="pulse-dot" />
-            <span>{loadingMessages ? "Loading conversation history..." : "Syncing saved conversations..."}</span>
+  // ---------------- COPILOT SIDEBAR MODE ----------------
+  if (mode === "copilot") {
+    return (
+      <div className="chat-widget copilot-mode">
+        <div className="apart aihead">
+          <div className="flex">
+            <span className="aiicon">
+              <Icon name="sparkles" size={18} />
+            </span>
+            <div>
+              <h3>AI Copilot</h3>
+              <small>Private · not sent to customer</small>
+            </div>
+          </div>
+          <div className="line">
+            {(messages.length > 0 || threadId) && !streaming && !submitting && (
+              <button
+                type="button"
+                className="ico"
+                title="New Copilot thread"
+                aria-label="New Copilot thread"
+                onClick={handleStartNewChat}
+              >
+                <Icon name="plus" size={16} />
+              </button>
+            )}
+            {onCloseModal && (
+              <button
+                type="button"
+                className="ico"
+                aria-label="Close Copilot"
+                onClick={onCloseModal}
+              >
+                <Icon name="x" size={17} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {(savedThreads.length > 0 || boundTicketId || activeJob) && (
+          <div className="chat-meta-bar">
+            {savedThreads.length > 0 && (
+              <select
+                style={{ fontSize: "0.78rem", minHeight: 28, padding: "2px 26px 2px 8px", maxWidth: "68%" }}
+                aria-label="Saved Copilot threads"
+                value={threadId || "__new__"}
+                disabled={submitting || streaming || loadingConversations}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === "__new__") handleStartNewChat();
+                  else handleSelectConversation(val);
+                }}
+              >
+                {!threadId && <option value="__new__">New thread</option>}
+                {savedThreads.map((t) => (
+                  <option key={t.key} value={t.key}>
+                    {t.title} ({t.messageCount ?? t.messages?.length ?? 0})
+                  </option>
+                ))}
+              </select>
+            )}
+            {boundTicketId && (
+              <CopyBadge value={boundTicketId} short label="TKT" />
+            )}
+            {activeJob && !streaming && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => startStream(activeJob, lastSeq, 0)}
+              >
+                Replay
+              </button>
+            )}
+            {streaming && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => abortRef.current?.abort()}
+              >
+                Stop
+              </button>
+            )}
           </div>
         )}
-        {!loadingConversations && !loadingMessages && messages.length === 0 && (
-          <div className="empty-chat">
-            <div className="empty-hero">
-              <div className="empty-hero-top">
-                {brandName === "ਮਿੱਤਰਾਂ ਦਾ Agent" && (
-                  <img src="/mitran-mark.png" alt="ਮਿੱਤਰਾਂ ਦਾ Agent" className="chat-hero-mark" />
-                )}
-                <div>
-                  <div className="empty-hero-badge">
-                    {mode === "copilot" ? "AI Copilot" : "24/7 Support"}
-                  </div>
-                  <h4>
-                    {mode === "copilot"
-                      ? "Private Agent Copilot Ready"
-                      : `How can ${brandName} help today?`}
-                  </h4>
-                </div>
-              </div>
-              <p className="muted">
-                {mode === "copilot"
-                  ? "Summarize this ticket, check internal staff playbooks, or draft a polished reply."
-                  : "Ask about tickets, billing, invoices, or product troubleshooting—or try a prompt below:"}
-              </p>
+
+        <div className="chat-messages" ref={messagesListRef}>
+          {(loadingConversations || loadingMessages) && messages.length === 0 && (
+            <div className="typing-status">
+              <span className="pulse-dot" />
+              <span>{loadingMessages ? "Loading thread..." : "Syncing threads..."}</span>
             </div>
-            {savedThreads.length > 0 && !threadId && (
-              <div className="suggestion-list" style={{ marginBottom: 12 }}>
-                <div className="muted" style={{ fontSize: "0.85em", marginBottom: 4 }}>
-                  Synced cloud conversations ({savedThreads.length}):
-                </div>
-                {savedThreads.slice(0, 4).map((t) => (
-                  <button
-                    key={t.key}
-                    type="button"
-                    className="chip-btn"
-                    disabled={!token || submitting || streaming}
-                    onClick={() => handleSelectConversation(t.key)}
-                  >
-                    <span>
-                      {t.title} ({t.messageCount ?? t.messages?.length ?? 0} msgs)
-                    </span>
-                    <span className="chip-arrow">→</span>
-                  </button>
-                ))}
+          )}
+
+          {!loadingConversations && !loadingMessages && messages.length === 0 && (
+            <div className="stack" style={{ gap: 10 }}>
+              <div className="copilot-card">
+                <p className="sm quiet">
+                  Ask privately about this ticket, internal notes, linked invoices, or staff KB
+                  policies. Nothing is sent to the customer unless you insert and send it.
+                </p>
               </div>
-            )}
-            <div className="suggestion-list">
-              {suggestions.map((s) => (
+              <div className="label" style={{ paddingLeft: 4 }}>
+                Suggestions
+              </div>
+              {COPILOT_SUGGESTIONS.map((s) => (
                 <button
                   key={s}
                   type="button"
-                  className="chip-btn"
+                  className="idea"
                   disabled={!token || submitting || streaming}
                   onClick={() => sendPrompt(s)}
                 >
+                  <Icon name="sparkles" size={14} />
                   <span>{s}</span>
-                  <span className="chip-arrow">→</span>
                 </button>
               ))}
             </div>
-          </div>
-        )}
-
-        {messages.map((m, idx) => {
-          const copilotParsed =
-            mode === "copilot" && m.role === "assistant" && !m.streaming
-              ? extractValidatedCustomerDraft(m.content)
-              : null;
-          return (
-          <div key={idx} className={`bubble bubble-${m.role}`}>
-            <div className="bubble-meta">
-              <span className="bubble-sender">
-                {m.role === "user"
-                  ? "You"
-                  : m.role === "system"
-                    ? "System · HITL"
-                    : mode === "copilot"
-                      ? "Copilot AI (Private)"
-                      : `${brandName} AI`}
-              </span>
-              {m.streaming && <span className="pill pill-blue">Live</span>}
-            </div>
-            <div className="bubble-text">
-              {m.role === "assistant" ? (
-                copilotParsed && copilotParsed.hasSections ? (
-                  <div className="copilot-sections">
-                    {copilotParsed.privateSummary && (
-                      <div className="copilot-panel copilot-private">
-                        <div className="copilot-panel-head">
-                          <span className="pill pill-amber">Private Internal Analysis</span>
-                          <span className="muted">Hidden from customer</span>
-                        </div>
-                        <AssistantMessageContent
-                          content={copilotParsed.privateSummary}
-                          onOpenTicket={onOpenTicket}
-                        />
-                      </div>
-                    )}
-                    {copilotParsed.customerDraft && (
-                      <div className="copilot-panel copilot-draft">
-                        <div className="copilot-panel-head">
-                          <span className="pill pill-green">Suggested Customer Reply</span>
-                          <span className="muted">Review before sending</span>
-                        </div>
-                        <AssistantMessageContent
-                          content={copilotParsed.customerDraft}
-                          onOpenTicket={onOpenTicket}
-                        />
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <AssistantMessageContent content={m.content} onOpenTicket={onOpenTicket} />
-                )
-              ) : (
-                m.content
-              )}
-            </div>
-            {m.escalatedId && onOpenTicket && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                style={{ marginTop: 10 }}
-                onClick={() => onOpenTicket(m.escalatedId)}
-              >
-                {m.ticketAction === "created" ? "Ticket Created" : "Ticket Escalated"} (
-                {m.escalatedId.slice(0, 8)}...) → Open Ticket
-              </button>
-            )}
-            {mode === "copilot" &&
-              m.role === "assistant" &&
-              !m.streaming &&
-              onUseDraft &&
-              copilotParsed?.hasValidatedDraft &&
-              copilotParsed?.draftText && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  style={{ marginTop: 10 }}
-                  onClick={() => onUseDraft(copilotParsed.draftText)}
-                >
-                  Copy Draft to Customer Reply
-                </button>
-              )}
-          </div>
-          );
-        })}
-
-        {(submitting || streaming) && (
-          <div className="typing-status">
-            <span className="pulse-dot" />
-            <span>{liveStep || (submitting ? "Queueing request..." : "Thinking...")}</span>
-          </div>
-        )}
-      </div>
-
-      {pendingHitl && pendingHitl.status === "pending" && (
-        <div className="notes-box" style={{ marginBottom: 8 }}>
-          <h4>Pending HITL Refund Approval</h4>
-          <div className="muted" style={{ fontSize: "0.85em", marginBottom: 6 }}>
-            Invoice: <code>{pendingHitl.invoice_id}</code> · Amount: <strong>${pendingHitl.amount}</strong>
-            {pendingHitl.execution_id && (
-              <>
-                {" "}
-                · Exec: <code>{pendingHitl.execution_id.slice(0, 8)}...</code>
-              </>
-            )}
-          </div>
-          {canApproveHitl ? (
-            <div className="stack-form">
-              <input
-                value={rejectReason}
-                onChange={(e) => setRejectReason(e.target.value)}
-                placeholder="Rejection reason (min 3 chars)"
-                disabled={hitlSubmitting}
-              />
-              <div className="btn-row">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={hitlSubmitting}
-                  onClick={() => handleHitlDecision("approved")}
-                >
-                  {hitlSubmitting ? "Submitting..." : "Approve Refund"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  disabled={hitlSubmitting || rejectReason.trim().length < 3}
-                  onClick={() => handleHitlDecision("rejected")}
-                >
-                  Reject Refund
-                </button>
-              </div>
-            </div>
-          ) : (
-            <p className="muted">Awaiting Org Admin (`refund.approve`) decision in Billing / HITL.</p>
           )}
+
+          {messages.map((m, idx) => {
+            if (m.role === "user") {
+              return (
+                <div key={idx} className="copilot-user-q">
+                  {m.content}
+                </div>
+              );
+            }
+            if (m.role === "system") {
+              return (
+                <div key={idx} className="bubble-system">
+                  {m.content}
+                </div>
+              );
+            }
+
+            const copilotParsed =
+              !m.streaming ? extractValidatedCustomerDraft(m.content) : null;
+
+            if (copilotParsed && copilotParsed.hasSections) {
+              return (
+                <div key={idx} className="stack" style={{ gap: 10 }}>
+                  {copilotParsed.privateSummary && (
+                    <div className="copilot-card private-card">
+                      <div className="copilot-card-head">
+                        <h4>
+                          <Icon name="lockKey" size={15} />
+                          Private summary
+                        </h4>
+                        <span className="pill progress">Staff only</span>
+                      </div>
+                      <AssistantMessageContent
+                        content={copilotParsed.privateSummary}
+                        onOpenTicket={onOpenTicket}
+                      />
+                    </div>
+                  )}
+                  {copilotParsed.customerDraft && (
+                    <div className="copilot-card draft">
+                      <div className="copilot-card-head">
+                        <h4>
+                          <Icon name="wand" size={15} />
+                          Draft reply
+                        </h4>
+                        <span className="pill private">Review first</span>
+                      </div>
+                      <AssistantMessageContent
+                        content={copilotParsed.customerDraft}
+                        onOpenTicket={onOpenTicket}
+                      />
+                      {onUseDraft &&
+                        copilotParsed.hasValidatedDraft &&
+                        copilotParsed.draftText && (
+                          <div className="flex" style={{ marginTop: 12 }}>
+                            <button
+                              type="button"
+                              className="btn purple sp"
+                              aria-label="Copy Draft to Customer Reply"
+                              title="Copy Draft to Customer Reply (does not auto-send)"
+                              onClick={() => onUseDraft(copilotParsed.draftText)}
+                            >
+                              <Icon name="cornerDownLeft" size={15} />
+                              Insert draft
+                            </button>
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            return (
+              <div key={idx} className="copilot-card">
+                <div className="copilot-card-head">
+                  <h4>
+                    <Icon name="sparkles" size={15} />
+                    Copilot
+                  </h4>
+                  {m.streaming && <span className="pill open">Live</span>}
+                </div>
+                <AssistantMessageContent content={m.content} onOpenTicket={onOpenTicket} />
+                {m.escalatedId && onOpenTicket && (
+                  <button
+                    type="button"
+                    className="btn btn-sm topspace"
+                    onClick={() => onOpenTicket(m.escalatedId)}
+                  >
+                    Open ticket #{m.escalatedId.slice(0, 8)} →
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+          {(submitting || streaming) && (
+            <div className="typing-status">
+              <span className="pulse-dot" />
+              <span>{liveStep || (submitting ? "Sending..." : "Thinking...")}</span>
+            </div>
+          )}
+
+          {hitlCard}
+        </div>
+
+        {error && <div className="alert-error compact">{error}</div>}
+
+        <form
+          className="ask-box"
+          onSubmit={(e) => {
+            e.preventDefault();
+            sendPrompt(message);
+          }}
+        >
+          <input
+            value={message}
+            disabled={!token || submitting || streaming}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder="Ask privately about this ticket..."
+          />
+          <button
+            type="submit"
+            className="btn btn-copilot-send"
+            aria-label="Send to Copilot"
+            disabled={!token || submitting || streaming || !message.trim()}
+          >
+            <Icon name="send" size={15} />
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  // ---------------- CUSTOMER SUPPORT CHAT MODE ----------------
+  const historyList = (
+    <div className="stack" style={{ gap: 2 }}>
+      {savedThreads.length === 0 && !loadingConversations && (
+        <div className="muted" style={{ padding: "8px 10px" }}>
+          No past conversations yet.
         </div>
       )}
-
-      {error && <div className="alert-error">{error}</div>}
-
-      <form
-        className="chat-composer"
-        onSubmit={(e) => {
-          e.preventDefault();
-          sendPrompt(message);
-        }}
-      >
-        <input
-          value={message}
-          disabled={!token || submitting || streaming}
-          onChange={(e) => setMessage(e.target.value)}
-          placeholder={
-            mode === "copilot"
-              ? "Ask Copilot privately (not sent to customer)..."
-              : `Message ${brandName} Support AI...`
-          }
-        />
+      {savedThreads.map((t) => (
         <button
-          type="submit"
-          className="btn btn-primary"
-          disabled={!token || submitting || streaming || !message.trim()}
+          key={t.key}
+          type="button"
+          className={`choice ${threadId === t.key ? "active" : ""}`}
+          disabled={submitting || streaming}
+          onClick={() => handleSelectConversation(t.key)}
         >
-          {submitting ? "Sending..." : "Send"}
+          <Icon name="message" size={15} />
+          <span className="clip sp">{t.title}</span>
+          <small>{t.messageCount ?? t.messages?.length ?? 0}</small>
         </button>
-      </form>
+      ))}
+    </div>
+  );
+
+  return (
+    <div className="chat">
+      <aside className="history">
+        <button type="button" className="btn primary" onClick={handleStartNewChat}>
+          <Icon name="plus" size={16} />
+          New chat
+        </button>
+        <div className="label" style={{ padding: "12px 10px 4px" }}>
+          Recent conversations
+        </div>
+        <div className="scroll grow">{historyList}</div>
+        {onCreateTicket && (
+          <button type="button" className="btn" onClick={onCreateTicket}>
+            <Icon name="ticketPlus" size={16} />
+            Create a ticket
+          </button>
+        )}
+      </aside>
+
+      <section className="chatbody">
+        <div className="apart chatbar">
+          <div className="flex">
+            <button
+              type="button"
+              className="btn btn-sm mob"
+              onClick={() => setHistoryModalOpen(true)}
+            >
+              <Icon name="history" size={15} />
+              History
+            </button>
+            <strong className="sm">{brandName} Assistant</strong>
+            {threadId && <CopyBadge value={threadId} short label="chat" />}
+          </div>
+          <div className="line">
+            {activeJob && !streaming && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => startStream(activeJob, lastSeq, 0)}
+              >
+                Replay
+              </button>
+            )}
+            {streaming && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => abortRef.current?.abort()}
+              >
+                Stop
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm mob"
+              onClick={handleStartNewChat}
+            >
+              <Icon name="plus" size={15} />
+              New
+            </button>
+          </div>
+        </div>
+
+        <div className="chat-messages" ref={messagesListRef}>
+          <div className="chat-stream-inner" style={{ flex: messages.length === 0 ? 1 : undefined }}>
+            {(loadingConversations || loadingMessages) && messages.length === 0 && (
+              <div className="typing-status" style={{ margin: "24px auto" }}>
+                <span className="pulse-dot" />
+                <span>{loadingMessages ? "Loading conversation..." : "Syncing conversations..."}</span>
+              </div>
+            )}
+
+            {!loadingConversations && !loadingMessages && messages.length === 0 && (
+              <div className="welcome">
+                {isPrimaryBrand ? (
+                  <img src="/mitran-mark.png" alt={brandName} />
+                ) : (
+                  <div className="brand-org-badge" style={{ width: 52, height: 52, fontSize: "1.4rem", background: "#224fd4" }}>
+                    {brandName[0]}
+                  </div>
+                )}
+                <h1>Hi {firstName}, how can we help?</h1>
+                <p className="quiet">
+                  Ask about your tickets, invoices, policies, or product troubleshooting.
+                </p>
+                <div className="panel">
+                  {CUSTOMER_SUGGESTIONS.map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      className="choice"
+                      disabled={!token || submitting || streaming}
+                      onClick={() => sendPrompt(item.prompt)}
+                    >
+                      <Icon name={item.icon} size={18} />
+                      <span className="sp">{item.label}</span>
+                      <Icon name="chevronRight" size={16} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {messages.map((m, idx) => (
+              <div key={idx} className={`bubble-row ${m.role === "user" ? "user" : "assistant"}`}>
+                {m.role === "user" ? (
+                  <div className="bubble-self">{m.content}</div>
+                ) : m.role === "system" ? (
+                  <div className="bubble-system">{m.content}</div>
+                ) : (
+                  <div className="flex bubble-assistant-wrap" style={{ alignItems: "flex-start" }}>
+                    {isPrimaryBrand ? (
+                      <img
+                        src="/mitran-mark.png"
+                        alt=""
+                        style={{ width: 28, height: 28, objectFit: "contain", flex: "none", marginTop: 2 }}
+                      />
+                    ) : (
+                      <span className="avatar tiny">{brandName[0]}</span>
+                    )}
+                    <div className="sp">
+                      <AssistantMessageContent content={m.content} onOpenTicket={onOpenTicket} />
+                      {m.escalatedId && onOpenTicket && (
+                        <button
+                          type="button"
+                          className="btn primary btn-sm topspace"
+                          onClick={() => onOpenTicket(m.escalatedId)}
+                        >
+                          <Icon name="ticket" size={14} />
+                          {m.ticketAction === "created" ? "Ticket created" : "Ticket escalated"} (#
+                          {m.escalatedId.slice(0, 8)}) → View
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+
+            {(submitting || streaming) && (
+              <div className="typing-status">
+                <span className="pulse-dot" />
+                <span>{liveStep || (submitting ? "Sending..." : "Thinking...")}</span>
+              </div>
+            )}
+
+            {hitlCard}
+          </div>
+        </div>
+
+        <div className="chat-composer-bar">
+          {error && <div className="alert-error compact" style={{ marginBottom: 8 }}>{error}</div>}
+          <form
+            className="chat-composer-pill"
+            onSubmit={(e) => {
+              e.preventDefault();
+              sendPrompt(message);
+            }}
+          >
+            <input
+              value={message}
+              disabled={!token || submitting || streaming}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder={`Message ${brandName} support...`}
+            />
+            <button
+              type="submit"
+              className="btn primary round"
+              aria-label="Send message"
+              disabled={!token || submitting || streaming || !message.trim()}
+            >
+              <Icon name="send" size={16} />
+            </button>
+          </form>
+        </div>
+      </section>
+
+      {historyModalOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={(e) => e.target === e.currentTarget && setHistoryModalOpen(false)}
+        >
+          <div className="modal-card">
+            <div className="apart dhead">
+              <h3>Conversations</h3>
+              <button
+                type="button"
+                className="ico"
+                aria-label="Close"
+                onClick={() => setHistoryModalOpen(false)}
+              >
+                <Icon name="x" size={17} />
+              </button>
+            </div>
+            <div className="dbody flush">{historyList}</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
