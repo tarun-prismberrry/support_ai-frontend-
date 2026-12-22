@@ -1208,7 +1208,13 @@ export default function AgentPortal({
             <div className="apart wrap head" style={{ gap: 12 }}>
               <div>
                 <h1>Tickets</h1>
-                <p className="quiet">{filteredTickets.length} records in your organization</p>
+                <p className="quiet">
+                  {priorityFilter
+                    ? `${filteredTickets.length} matching on this page`
+                    : typeof ticketPage.totalCount === "number"
+                      ? `${ticketPage.totalCount} records in your organization`
+                      : `${ticketPage.rangeStart}–${ticketPage.rangeEnd}+ records in your organization`}
+                </p>
               </div>
               <div className="line">
                 <Link href="/tickets" className="btn btn-sm">

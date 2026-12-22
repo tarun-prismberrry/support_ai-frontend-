@@ -267,8 +267,16 @@ export async function fetchConversationMessages({
 }
 
 export function buildPaginationQuery(options = {}) {
+  const normalized = { ...options };
+  if (normalized.page_size && !normalized.limit) {
+    normalized.limit = normalized.page_size;
+  }
+  if (normalized.offset === undefined && typeof normalized.cursor === "string") {
+    const m = normalized.cursor.match(/^(?:offset|next|prev):(\d+)$/);
+    if (m) normalized.offset = Number(m[1]);
+  }
   const params = new URLSearchParams();
-  for (const [key, rawValue] of Object.entries(options)) {
+  for (const [key, rawValue] of Object.entries(normalized)) {
     if (rawValue === undefined || rawValue === null || rawValue === "") continue;
     if (typeof rawValue === "boolean") {
       if (rawValue) params.set(key, "true");
@@ -281,15 +289,7 @@ export function buildPaginationQuery(options = {}) {
 }
 
 export async function fetchTicketsPage({ token, onTrace = null, ...filters } = {}) {
-  const params = { ...filters };
-  if (params.page_size && !params.limit) {
-    params.limit = params.page_size;
-  }
-  if (params.offset === undefined && typeof params.cursor === "string") {
-    const m = params.cursor.match(/^(?:offset|next|prev):(\d+)$/);
-    if (m) params.offset = Number(m[1]);
-  }
-  const qs = buildPaginationQuery(params);
+  const qs = buildPaginationQuery(filters);
   return apiRequest(`/api/v1/tickets${qs}`, { method: "GET", token, onTrace });
 }
 

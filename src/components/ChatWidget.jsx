@@ -184,7 +184,7 @@ function AssistantMessageContent({
         }
         if (block.type === "ol") {
           return (
-            <ol key={idx} className="ai-list">
+            <ol key={idx} start={block.start || 1} className="ai-list">
               {block.items.map((item, j) => (
                 <li key={j}>
                   <InlineFormatted text={item} />

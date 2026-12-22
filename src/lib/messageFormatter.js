@@ -108,12 +108,14 @@ export function parseMarkdownBlocks(text) {
     }
 
     if (/^\d+\.\s+/.test(trimmed)) {
+      const startMatch = trimmed.match(/^(\d+)\.\s+/);
+      const start = startMatch ? Number(startMatch[1]) || 1 : 1;
       const items = [];
       while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
         items.push(lines[i].trim().replace(/^\d+\.\s+/, ""));
         i += 1;
       }
-      blocks.push({ type: "ol", items });
+      blocks.push({ type: "ol", start, items });
       continue;
     }
 

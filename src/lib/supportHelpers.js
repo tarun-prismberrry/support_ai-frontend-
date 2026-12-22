@@ -282,12 +282,39 @@ export const EMPTY_PAGE_STATE = {
 };
 
 export function toPaginatedState(payload, prevState = EMPTY_PAGE_STATE, direction = null, fallbackSize = 10) {
-  const items = Array.isArray(payload)
+  const isArray = Array.isArray(payload);
+  const items = isArray
     ? payload
     : Array.isArray(payload?.items)
       ? payload.items
       : [];
   const count = items.length;
+  const pageSize = Number(payload?.page_size || fallbackSize || prevState?.pageSize || 10);
+
+  if (isArray) {
+    let offset = 0;
+    if (direction === "next" && prevState?.rangeEnd > 0) {
+      offset = prevState.rangeEnd;
+    } else if (direction === "prev" && prevState?.rangeStart > 1) {
+      offset = Math.max(0, prevState.rangeStart - 1 - pageSize);
+    }
+    const rangeStart = count > 0 ? offset + 1 : 0;
+    const rangeEnd = count > 0 ? offset + count : 0;
+    const hasPrevious = offset > 0;
+    const hasNext = count >= pageSize;
+    return {
+      items,
+      totalCount: hasNext ? null : offset + count,
+      pageSize,
+      rangeStart,
+      rangeEnd,
+      hasNext,
+      hasPrevious,
+      nextCursor: hasNext ? `offset:${offset + count}` : null,
+      previousCursor: hasPrevious ? `offset:${Math.max(0, offset - pageSize)}` : null,
+    };
+  }
+
   let rangeStart = count > 0 ? 1 : 0;
   let rangeEnd = count;
   if (direction === "next" && count > 0 && prevState?.rangeEnd > 0) {
@@ -302,12 +329,10 @@ export function toPaginatedState(payload, prevState = EMPTY_PAGE_STATE, directio
     totalCount:
       typeof payload?.total_count === "number"
         ? payload.total_count
-        : Array.isArray(payload)
-          ? payload.length
-          : payload?.total_count === null
-            ? null
-            : count,
-    pageSize: Number(payload?.page_size || fallbackSize),
+        : payload?.total_count === null
+          ? null
+          : count,
+    pageSize,
     rangeStart,
     rangeEnd,
     hasNext: Boolean(payload?.has_next),
