@@ -140,13 +140,18 @@ export default function CustomerPortal({
   async function searchKb(e) {
     if (e) e.preventDefault();
     setError("");
+    const trimmed = kbQuery.trim();
+    if (!trimmed) {
+      setKbResults([]);
+      return;
+    }
     setKbLoading(true);
     try {
       const res = await apiRequest("/api/v1/kb/search", {
         method: "POST",
         token,
         onTrace,
-        body: { query: kbQuery.trim() || null, limit: 15 },
+        body: { query: trimmed, limit: 15 },
       });
       setKbResults(res.results || []);
     } catch (err) {

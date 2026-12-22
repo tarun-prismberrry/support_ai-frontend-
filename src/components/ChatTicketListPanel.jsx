@@ -93,6 +93,12 @@ export default function ChatTicketListPanel({
     setLoading(true);
     setErrMsg("");
     try {
+      let offset = 0;
+      if (direction === "next") {
+        offset = Math.max(0, state.rangeEnd);
+      } else if (direction === "prev") {
+        offset = Math.max(0, state.rangeStart - 1 - nextPageSize);
+      }
       const data = await fetchTicketsPage({
         token,
         onTrace,
@@ -105,32 +111,48 @@ export default function ChatTicketListPanel({
         unassigned: nextFilters?.unassigned_only || undefined,
         sort_order: nextSort,
         page_size: nextPageSize,
+        limit: nextPageSize,
+        offset,
         cursor: cursor || undefined,
       });
-      const items = data?.items || [];
+      const isArrayPayload = Array.isArray(data);
+      const items = isArrayPayload ? data : Array.isArray(data?.items) ? data.items : [];
       const count = items.length;
-      let rangeStart = count > 0 ? 1 : 0;
-      let rangeEnd = count;
-      if (direction === "next" && count > 0) {
-        rangeStart = state.rangeEnd + 1;
-        rangeEnd = rangeStart + count - 1;
-      } else if (direction === "prev" && count > 0) {
-        rangeEnd = Math.max(count, state.rangeStart - 1);
-        rangeStart = Math.max(1, rangeEnd - count + 1);
-      }
+      const rangeStart = count > 0 ? offset + 1 : 0;
+      const rangeEnd = count > 0 ? offset + count : 0;
+      const filtersChanged = nextFilters !== state.appliedFilters;
+      const totalCount = isArrayPayload
+        ? filtersChanged
+          ? null
+          : state.totalCount
+        : data?.total_count ?? null;
+      const hasPrevious = isArrayPayload ? offset > 0 : Boolean(data?.has_previous);
+      const hasNext = isArrayPayload
+        ? typeof totalCount === "number"
+          ? rangeEnd < totalCount
+          : count >= nextPageSize
+        : Boolean(data?.has_next);
 
       setState({
         items,
-        totalCount: data?.total_count ?? null,
-        pageSize: Number(data?.page_size || nextPageSize),
+        totalCount,
+        pageSize: Number((!isArrayPayload && data?.page_size) || nextPageSize),
         rangeStart,
         rangeEnd,
-        hasNext: Boolean(data?.has_next),
-        hasPrevious: Boolean(data?.has_previous),
-        nextCursor: data?.next_cursor || null,
-        previousCursor: data?.previous_cursor || null,
-        appliedFilters: data?.applied_filters || nextFilters,
-        sortOrder: data?.sort_order || nextSort,
+        hasNext,
+        hasPrevious,
+        nextCursor: isArrayPayload
+          ? hasNext
+            ? `offset:${offset + count}`
+            : null
+          : data?.next_cursor || null,
+        previousCursor: isArrayPayload
+          ? hasPrevious
+            ? `offset:${Math.max(0, offset - nextPageSize)}`
+            : null
+          : data?.previous_cursor || null,
+        appliedFilters: (!isArrayPayload && data?.applied_filters) || nextFilters,
+        sortOrder: (!isArrayPayload && data?.sort_order) || nextSort,
         citations: buildCitationsForItems(items),
       });
     } catch (err) {

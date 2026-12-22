@@ -159,8 +159,34 @@ export function clearExplicitNewThreadFlag(storage, scopeKey) {
   }
 }
 
-export function mapServerMessagesToUi(serverMessages) {
+const STRUCTURED_CACHE_PREFIX = "support_ai_structured_v1:";
+
+export function saveStructuredResultForThread(threadId, content, structuredResult, citations = []) {
+  if (typeof window === "undefined" || !threadId || !content || !structuredResult) return;
+  try {
+    const key = `${STRUCTURED_CACHE_PREFIX}${threadId}`;
+    const raw = window.sessionStorage.getItem(key);
+    const map = raw ? JSON.parse(raw) : {};
+    map[content] = { structuredResult, citations: Array.isArray(citations) ? citations : [] };
+    window.sessionStorage.setItem(key, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadStructuredResultsForThread(threadId) {
+  if (typeof window === "undefined" || !threadId) return {};
+  try {
+    const raw = window.sessionStorage.getItem(`${STRUCTURED_CACHE_PREFIX}${threadId}`);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function mapServerMessagesToUi(serverMessages, threadId = null) {
   if (!Array.isArray(serverMessages)) return [];
+  const cachedByContent = loadStructuredResultsForThread(threadId);
   const seenIds = new Set();
   return [...serverMessages]
     .filter((m) => m && typeof m.content === "string" && m.content.trim().length > 0)
@@ -172,17 +198,23 @@ export function mapServerMessagesToUi(serverMessages) {
       seenIds.add(id);
       return true;
     })
-    .map((m) => ({
-      id: m.message_id || null,
-      role: m.role === "human" ? "user" : m.role === "system" ? "system" : "assistant",
-      content: m.content,
-      messageOrder: Number(m.message_order || 0),
-      createdAt: m.created_at || null,
-      escalatedId: null,
-      structuredResult: m.metadata?.structured_result || null,
-      citations: Array.isArray(m.metadata?.citations) ? m.metadata.citations : [],
-      streaming: false,
-    }));
+    .map((m) => {
+      const cached = m.role !== "human" ? cachedByContent[m.content] : null;
+      return {
+        id: m.message_id || null,
+        role: m.role === "human" ? "user" : m.role === "system" ? "system" : "assistant",
+        content: m.content,
+        messageOrder: Number(m.message_order || 0),
+        createdAt: m.created_at || null,
+        escalatedId: null,
+        structuredResult: m.metadata?.structured_result || cached?.structuredResult || null,
+        citations:
+          Array.isArray(m.metadata?.citations) && m.metadata.citations.length > 0
+            ? m.metadata.citations
+            : cached?.citations || [],
+        streaming: false,
+      };
+    });
 }
 
 export function mapServerConversationToThread(item, existingLocal = null) {

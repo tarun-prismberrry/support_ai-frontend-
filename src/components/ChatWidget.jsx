@@ -27,6 +27,7 @@ import {
   mapServerMessagesToUi,
   reconcileServerConversations,
   saveScopedConversation,
+  saveStructuredResultForThread,
   selectScopedThread,
   startNewScopedThread,
 } from "../lib/chatStorage";
@@ -281,6 +282,54 @@ export default function ChatWidget({
     threadIdRef.current = threadId;
   }, [threadId]);
 
+  useEffect(() => {
+    if (!token || !pendingHitl || pendingHitl.status !== "pending" || !pendingHitl.invoice_id) {
+      return undefined;
+    }
+    let cancelled = false;
+    async function checkInvoiceResolved() {
+      try {
+        const inv = await apiRequest(`/api/v1/invoices/${pendingHitl.invoice_id}`, {
+          token,
+        });
+        if (cancelled || !inv) return;
+        const remaining = Number(
+          inv.remaining_balance ?? Number(inv.amount || 0) - Number(inv.refunded_amount || 0)
+        );
+        if (inv.status === "refunded" || remaining <= 0) {
+          const noticeText = `Refund of $${inv.refunded_amount || pendingHitl.amount} for invoice ${pendingHitl.invoice_id.slice(0, 8)}... has been approved and processed.`;
+          setMessages((prev) => {
+            if (prev.some((m) => m.content === noticeText)) return prev;
+            return [
+              ...prev,
+              {
+                role: "assistant",
+                content: noticeText,
+                citations: [
+                  {
+                    source_type: "invoice",
+                    identifier: String(pendingHitl.invoice_id),
+                    summary: `Invoice ${pendingHitl.invoice_id.slice(0, 8)}: ${inv.status}, refunded $${inv.refunded_amount || pendingHitl.amount}.`,
+                  },
+                ],
+                streaming: false,
+              },
+            ];
+          });
+          setPendingHitl(null);
+        }
+      } catch {
+        // Ignore transient lookup errors during polling
+      }
+    }
+    checkInvoiceResolved();
+    const timer = setInterval(checkInvoiceResolved, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [token, pendingHitl?.status, pendingHitl?.invoice_id]);
+
   async function loadConversationMessagesFromServer(targetThreadId, gen) {
     if (!token || !targetThreadId) return;
     setLoadingMessages(true);
@@ -294,7 +343,7 @@ export default function ChatWidget({
         onTrace,
       });
       if (historyFetchGenRef.current !== gen) return;
-      setMessages(mapServerMessagesToUi(res?.messages || []));
+      setMessages(mapServerMessagesToUi(res?.messages || [], targetThreadId));
     } catch (err) {
       if (historyFetchGenRef.current !== gen) return;
       if (err?.status !== 404) {
@@ -545,6 +594,14 @@ export default function ChatWidget({
               : Array.isArray(evt.data?.metadata?.citations)
                 ? evt.data.metadata.citations
                 : [];
+            if (structuredResult) {
+              saveStructuredResultForThread(
+                threadIdRef.current || threadId,
+                finalText,
+                structuredResult,
+                citations
+              );
+            }
             setMessages((prev) => {
               const last = prev[prev.length - 1];
               if (last?.role === "assistant" && last.streaming) {

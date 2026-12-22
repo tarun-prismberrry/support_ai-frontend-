@@ -267,13 +267,18 @@ export default function AgentPortal({
   async function loadKb(e) {
     if (e) e.preventDefault();
     setError("");
+    const trimmed = kbQuery.trim();
+    if (!trimmed) {
+      setKbResults([]);
+      return;
+    }
     try {
       const res = await apiRequest("/api/v1/kb/search", {
         method: "POST",
         token,
         onTrace,
         body: {
-          query: kbQuery.trim() || null,
+          query: trimmed,
           access_level: kbTier || null,
           limit: 15,
         },

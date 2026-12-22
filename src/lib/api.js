@@ -281,7 +281,15 @@ export function buildPaginationQuery(options = {}) {
 }
 
 export async function fetchTicketsPage({ token, onTrace = null, ...filters } = {}) {
-  const qs = buildPaginationQuery(filters);
+  const params = { ...filters };
+  if (params.page_size && !params.limit) {
+    params.limit = params.page_size;
+  }
+  if (params.offset === undefined && typeof params.cursor === "string") {
+    const m = params.cursor.match(/^(?:offset|next|prev):(\d+)$/);
+    if (m) params.offset = Number(m[1]);
+  }
+  const qs = buildPaginationQuery(params);
   return apiRequest(`/api/v1/tickets${qs}`, { method: "GET", token, onTrace });
 }
 

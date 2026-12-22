@@ -103,6 +103,12 @@ export default function AllTicketsPage() {
     setLoading(true);
     setError("");
     try {
+      let offset = 0;
+      if (direction === "next") {
+        offset = Math.max(0, pageState.rangeEnd);
+      } else if (direction === "prev") {
+        offset = Math.max(0, pageState.rangeStart - 1 - nextPageSize);
+      }
       const data = await fetchTicketsPage({
         token,
         query: query.trim() || undefined,
@@ -115,29 +121,35 @@ export default function AllTicketsPage() {
         created_before: createdBefore ? new Date(createdBefore).toISOString() : undefined,
         sort_order: nextSort,
         page_size: nextPageSize,
+        limit: nextPageSize,
+        offset,
         cursor: cursor || undefined,
       });
-      const items = data?.items || [];
+      const isArrayPayload = Array.isArray(data);
+      const items = isArrayPayload ? data : Array.isArray(data?.items) ? data.items : [];
       const count = items.length;
-      let rangeStart = count > 0 ? 1 : 0;
-      let rangeEnd = count;
-      if (direction === "next" && count > 0) {
-        rangeStart = pageState.rangeEnd + 1;
-        rangeEnd = rangeStart + count - 1;
-      } else if (direction === "prev" && count > 0) {
-        rangeEnd = Math.max(count, pageState.rangeStart - 1);
-        rangeStart = Math.max(1, rangeEnd - count + 1);
-      }
+      const rangeStart = count > 0 ? offset + 1 : 0;
+      const rangeEnd = count > 0 ? offset + count : 0;
+      const hasPrevious = isArrayPayload ? offset > 0 : Boolean(data?.has_previous);
+      const hasNext = isArrayPayload ? count >= nextPageSize : Boolean(data?.has_next);
       setPageState({
         items,
-        totalCount: data?.total_count ?? null,
-        pageSize: Number(data?.page_size || nextPageSize),
+        totalCount: isArrayPayload ? null : data?.total_count ?? null,
+        pageSize: Number((!isArrayPayload && data?.page_size) || nextPageSize),
         rangeStart,
         rangeEnd,
-        hasNext: Boolean(data?.has_next),
-        hasPrevious: Boolean(data?.has_previous),
-        nextCursor: data?.next_cursor || null,
-        previousCursor: data?.previous_cursor || null,
+        hasNext,
+        hasPrevious,
+        nextCursor: isArrayPayload
+          ? hasNext
+            ? `offset:${offset + count}`
+            : null
+          : data?.next_cursor || null,
+        previousCursor: isArrayPayload
+          ? hasPrevious
+            ? `offset:${Math.max(0, offset - nextPageSize)}`
+            : null
+          : data?.previous_cursor || null,
       });
     } catch (err) {
       setError(formatUserSafeError(err));
